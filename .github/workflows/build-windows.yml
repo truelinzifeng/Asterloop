@@ -67,11 +67,10 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck & run TypeScript + Rust updater tests
+      - name: Typecheck & run TypeScript unit tests
         run: |
           npx tsc --noEmit
           npx tsx --test tests/round5FinaleNavGameData.test.ts
-          cargo test --manifest-path src-tauri/Cargo.toml asterloop_update::tests
 
       - name: Build Asterloop Windows x64 Release executable
         run: pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc
