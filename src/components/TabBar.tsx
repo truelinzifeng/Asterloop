@@ -45,6 +45,11 @@ import {
 } from '@/utils/featureNavigation';
 import { ContextMenu, useContextMenu, type MenuItem } from './ContextMenu';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  getCachedAsterloopUpdateStatus,
+  subscribeAsterloopUpdateStatus,
+  type AsterloopUpdateStatus,
+} from '@/services/asterloopUpdateService';
 import { getInterfaceLangKey } from '@/i18n';
 import { exportFileWithToast, exportWithToast } from '@/utils/tabExportImport';
 import clsx from 'clsx';
@@ -83,6 +88,15 @@ export function TabBar({
   const [pendingNavTarget, setPendingNavTarget] = useState<
     { page: FeaturePageId; customKey?: string | null } | null
   >(null);
+  const [asterloopUpdate, setAsterloopUpdate] = useState<AsterloopUpdateStatus>(() =>
+    getCachedAsterloopUpdateStatus(),
+  );
+
+  useEffect(() => {
+    return subscribeAsterloopUpdateStatus(() => {
+      setAsterloopUpdate(getCachedAsterloopUpdateStatus());
+    });
+  }, []);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const bellButtonRef = useRef<HTMLButtonElement>(null);
   const recentlyClosedButtonRef = useRef<HTMLButtonElement>(null);
@@ -135,6 +149,9 @@ export function TabBar({
   } = useAppStore();
 
   const singleInstanceNav = isSingleInstanceFeatureNav(projectInterface);
+  const hasAnyBellNotice = Boolean(
+    asterloopUpdate.hasUpdate || asterloopUpdate.stagedVersion || updateInfo?.hasUpdate,
+  );
   const activeInstance = instances.find((i) => i.id === activeInstanceId) ?? instances[0];
   const isAnyRunning = Boolean(activeInstance?.isRunning);
 
@@ -744,18 +761,22 @@ export function TabBar({
                 showUpdatePanel ? 'bg-accent/10' : 'hover:bg-bg-hover',
               )}
               title={
-                updateInfo?.hasUpdate
-                  ? `上游新版本公告：${updateInfo.versionName}（只读）`
-                  : '上游版本公告（只读）'
+                asterloopUpdate.stagedVersion
+                  ? `星回 v${asterloopUpdate.stagedVersion} 已就绪，退出后自动更新`
+                  : asterloopUpdate.hasUpdate
+                    ? `发现星回新版 v${asterloopUpdate.latestVersion}`
+                    : updateInfo?.hasUpdate
+                      ? `MaaFgo 上游新公告：${updateInfo.versionName}（只读）`
+                      : '星回更新与 MaaFgo 公告'
               }
             >
               <Bell
                 className={clsx(
                   'w-4 h-4',
-                  updateInfo?.hasUpdate ? 'text-accent' : 'text-text-secondary',
+                  hasAnyBellNotice ? 'text-accent' : 'text-text-secondary',
                 )}
               />
-              {!showUpdatePanel && updateInfo?.hasUpdate && (
+              {!showUpdatePanel && hasAnyBellNotice && (
                 <span
                   className="absolute top-1 right-1 w-2 h-2 rounded-full bg-accent"
                 />

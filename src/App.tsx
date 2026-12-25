@@ -178,10 +178,10 @@ const LazyVCRedistModal = lazy(async () => {
   return { default: module.VCRedistModal };
 });
 
-const LazyOnboardingOverlay = lazy(async () => {
-  const module = await import('@/components/OnboardingOverlay');
-  return { default: module.OnboardingOverlay };
-});
+import {
+  runAsterloopStartupUpdateCheck,
+  syncAsterloopUpdateGuards,
+} from '@/services/asterloopUpdateService';
 
 const LazyBadPathModal = lazy(async () => {
   const module = await import('@/components/BadPathModal');
@@ -265,7 +265,6 @@ function AppContent() {
     rightPanelCollapsed,
     setRightPanelWidth: _setRightPanelWidth,
     setRightPanelCollapsed: _setRightPanelCollapsed,
-    onboardingCompleted,
     backgroundImage,
     backgroundOpacity,
     scheduledUpdateCheckEnabled,
@@ -313,7 +312,6 @@ function AppContent() {
       rightPanelCollapsed: state.rightPanelCollapsed,
       setRightPanelWidth: state.setRightPanelWidth,
       setRightPanelCollapsed: state.setRightPanelCollapsed,
-      onboardingCompleted: state.onboardingCompleted,
       backgroundImage: state.backgroundImage,
       backgroundOpacity: state.backgroundOpacity,
       scheduledUpdateCheckEnabled: state.scheduledUpdateCheckEnabled,
@@ -342,6 +340,23 @@ function AppContent() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [utilityPanel, setUtilityPanel]);
+
+  // 星回自身更新：启动后在后台静默检查并暂存到同步区外，同时持续同步运行态与编队脏态守卫
+  const hasAnyRunningInstance = useAppStore((state) => state.instances.some((i) => i.isRunning));
+  const battleEditorDirty = useAppStore((state) => state.battleEditorDirty);
+
+  useEffect(() => {
+    if (!singleInstanceNav) return;
+    const timer = window.setTimeout(() => {
+      runAsterloopStartupUpdateCheck();
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [singleInstanceNav]);
+
+  useEffect(() => {
+    if (!singleInstanceNav) return;
+    void syncAsterloopUpdateGuards(hasAnyRunningInstance, battleEditorDirty);
+  }, [singleInstanceNav, hasAnyRunningInstance, battleEditorDirty]);
 
   // 转换背景图片为 Blob URL
   useEffect(() => {
@@ -2257,24 +2272,14 @@ function AppContent() {
         {/* WebUI 测试版提示横幅 */}
         <WebUIBetaBanner />
 
-        {/* 欢迎弹窗 */}
-        {projectInterface.welcome && (
+        {/* 星回启动说明（首次看过即记住，移除原版入门教学与后续引导） */}
+        {(compactSingleInstanceShell || projectInterface.welcome) && (
           <Suspense
             fallback={<div className="fixed inset-0 z-50 pointer-events-none" aria-hidden />}
           >
             <LazyAutoWelcomeDialog />
           </Suspense>
         )}
-
-        {/* 新用户引导覆盖层 - 仅在右侧面板可见时显示 */}
-        {!onboardingCompleted &&
-          !rightPanelCollapsed &&
-          !dashboardView &&
-          !compactSingleInstanceShell && (
-            <Suspense fallback={null}>
-              <LazyOnboardingOverlay />
-            </Suspense>
-          )}
 
         {/* 安装确认模态框 */}
         {showInstallConfirmModal && (

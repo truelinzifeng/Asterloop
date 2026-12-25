@@ -98,7 +98,7 @@ export function LotteryPage() {
   };
 
   const mainContent = (
-    <div className="space-y-3 max-w-[820px]">
+    <div className="space-y-3 max-w-[880px] w-full">
       {/* 环节 1：无限池抽奖 */}
       <div
         className={`mg-card p-4 transition-colors ${lotteryOn ? 'border-accent/60' : ''}`}
@@ -296,7 +296,7 @@ export function LotteryPage() {
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>变还操作不可撤销，请确认勾选星级。</span>
           </div>
-          <div className="space-y-1">
+          <div className="space-y-2.5">
             <div className="mg-setting-row">
               <span className="mg-setting-label">变还 3 星狗粮</span>
               <button

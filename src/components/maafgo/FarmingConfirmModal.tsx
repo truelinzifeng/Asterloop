@@ -34,6 +34,8 @@ import {
   TeamPreviewStrip,
   TeapotToggle,
 } from './MaafgoFarmingControls';
+import { BondCandidateAvatarGrid } from './BondRotationControls';
+import { resolveGameDataRegion } from '@/services/maafgoFarmingService';
 
 type SubEditorKind = 'support' | 'bond' | 'strategy' | null;
 
@@ -134,6 +136,13 @@ export function FarmingConfirmModal({
   }, [open, activeSubEditor, onClose]);
 
   if (!open || !instance || !farmingTask || !plan) return null;
+
+  const activeRegion = resolveGameDataRegion(
+    (instance ? selectedResource[instance.id] : undefined) ||
+      instance?.resourceName ||
+      projectInterface?.resource[0]?.name ||
+      '',
+  );
 
   const { state, matchedScheme } = plan;
   const supportsFinaleInventory = supportsFinaleFullBoxRecovery(projectInterface);
@@ -649,9 +658,14 @@ export function FarmingConfirmModal({
                     {plan.schemeDisplayLabel}
                   </div>
                   {matchedScheme && (
-                    <div className="text-[12.5px] text-text-muted mt-0.5">
-                      {matchedScheme.turnCount} 回合 · 前排 {matchedScheme.frontlineCount} 人 / 后备{' '}
-                      {matchedScheme.backlineCount} 人
+                    <div
+                      className="text-[12.5px] text-text-muted mt-0.5"
+                      data-testid="confirm-scheme-meta"
+                    >
+                      {matchedScheme.turnCount > 0
+                        ? `${matchedScheme.turnCount}${matchedScheme.extraTurnCount > 0 ? `+${matchedScheme.extraTurnCount}` : ''} 回合 · `
+                        : ''}
+                      前排 {matchedScheme.frontlineCount} 人 / 后备 {matchedScheme.backlineCount} 人
                     </div>
                   )}
                 </div>
@@ -796,13 +810,18 @@ export function FarmingConfirmModal({
                     <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
                   </span>
                 </div>
-                {plan.effectiveBondRotationCandidates &&
-                  plan.effectiveBondRotationCandidates.length > 0 && (
+                {plan.effectiveBondRotationCandidateIds &&
+                  plan.effectiveBondRotationCandidateIds.length > 0 && (
                     <div
-                      className="text-[12px] text-text-muted leading-snug"
+                      className="pt-1"
                       data-testid="confirm-bond-candidates"
                     >
-                      替补顺序：{plan.effectiveBondRotationCandidates.join(' → ')}
+                      <BondCandidateAvatarGrid
+                        servantIds={plan.effectiveBondRotationCandidateIds}
+                        region={activeRegion}
+                        size="sm"
+                        testId="confirm-bond-avatar-grid"
+                      />
                     </div>
                   )}
                 {plan.effectiveBondRotationConflicts &&

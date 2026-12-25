@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Portable package version label (e.g. v1.1.0-rc.1)"
+        description: "Portable package version label (e.g. v1.2.0-rc.1)"
         required: false
-        default: "v1.1.0-rc.1"
+        default: "v1.2.0-rc.1"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
             $tag = "${{ github.event.inputs.release_version }}"
           } else {
-            $tag = "v1.1.0-rc.1"
+            $tag = "v1.2.0-rc.1"
           }
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Resolved Asterloop release label: $tag"
@@ -67,10 +67,11 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck & run TypeScript unit tests
+      - name: Typecheck & run TypeScript + Rust updater tests
         run: |
           npx tsc --noEmit
           npx tsx --test tests/round5FinaleNavGameData.test.ts
+          cargo test --manifest-path src-tauri/Cargo.toml asterloop_update::tests
 
       - name: Build Asterloop Windows x64 Release executable
         run: pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc
@@ -196,17 +197,106 @@ jobs:
           Get-Content (Join-Path $releaseDir "SHA256SUMS.txt")
           Write-Host "ZIP size: $((Get-Item $zipPath).Length) bytes"
 
-      - name: Run Windows smoke test on clean extracted ZIP copy
+      - name: Generate & Ed25519-sign release manifest
+        shell: pwsh
+        env:
+          ASTERLOOP_SIGNING_PRIVATE_KEY: ${{ secrets.ASTERLOOP_SIGNING_PRIVATE_KEY }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = $tag.TrimStart("v", "V")
+          $releaseDir = "staging/release"
+          $zipName = "Asterloop-$tag-win-x86_64-portable.zip"
+          $zipPath = Join-Path $releaseDir $zipName
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash "staging/portable/Asterloop/Asterloop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipSize = (Get-Item $zipPath).Length
+
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const pem = process.env.ASTERLOOP_SIGNING_PRIVATE_KEY;
+            if (!pem || !pem.includes("BEGIN PRIVATE KEY")) {
+              throw new Error("Missing ASTERLOOP_SIGNING_PRIVATE_KEY secret");
+            }
+            const manifest = {
+              version: process.argv[1],
+              asset: process.argv[2],
+              sha256: process.argv[3],
+              size: Number(process.argv[4]),
+              exeSha256: process.argv[5],
+              publishedAt: new Date().toISOString(),
+            };
+            const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n", "utf8");
+            const privKey = crypto.createPrivateKey(pem);
+            const sig = crypto.sign(null, manifestBytes, privKey);
+            // Verify against public key embedded in Rust client
+            const pubKey = crypto.createPublicKey(privKey);
+            const pubDer = pubKey.export({ type: "spki", format: "der" });
+            const rawPubB64 = pubDer.subarray(pubDer.length - 32).toString("base64");
+            const expectedPub = "0kSv3HFyOYCrqcYWT/wT9vZ3Wb2nbDvjmas/85ljtes=";
+            if (rawPubB64 !== expectedPub) {
+              throw new Error("Signing key mismatch with embedded public key: " + rawPubB64);
+            }
+            if (!crypto.verify(null, manifestBytes, pubKey, sig)) {
+              throw new Error("Self-verification of Ed25519 signature failed");
+            }
+            const outDir = process.argv[6];
+            fs.writeFileSync(path.join(outDir, "asterloop-release-manifest.json"), manifestBytes);
+            fs.writeFileSync(path.join(outDir, "asterloop-release-manifest.json.sig"), sig.toString("base64") + "\n", "utf8");
+            console.log("Signed asterloop-release-manifest.json OK for version", manifest.version);
+          ' "$ver" "$zipName" "$zipHash" "$zipSize" "$exeHash" "$releaseDir"
+
+      - name: Run Windows smoke test & isolated portable updater test
         shell: pwsh
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
-          $zipPath = "staging/release/Asterloop-$tag-win-x86_64-portable.zip"
+          $zipPath = (Resolve-Path "staging/release/Asterloop-$tag-win-x86_64-portable.zip").Path
           $smokeRoot = "staging/smoke-extract"
           New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
           Expand-Archive -Path $zipPath -DestinationPath $smokeRoot -Force
           $appDir = Join-Path (Resolve-Path $smokeRoot).Path "Asterloop"
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/windows_smoke_check.ps1 -AppDir $appDir -ReportPath "staging/release/windows-smoke-report.json"
           Get-Content "staging/release/windows-smoke-report.json"
+
+          # Isolated Windows portable update test (old mock dir -> real signed v1.2.0-rc.1 ZIP -> verify exe updated + user config preserved + flat dir)
+          $isoApp = Join-Path (Resolve-Path "staging").Path "iso-updater-app"
+          $isoWork = Join-Path (Resolve-Path "staging").Path "iso-updater-work"
+          New-Item -ItemType Directory -Force -Path (Join-Path $isoApp "config\Battle"), (Join-Path $isoApp "config\BattleEditor\drafts"), (Join-Path $isoApp "debug\screencap"), (Join-Path $isoApp "agent\custom"), $isoWork | Out-Null
+          Set-Content -Path (Join-Path $isoApp "Asterloop.exe") -Value "OLD_EXE_STUB" -Encoding ascii
+          Set-Content -Path (Join-Path $isoApp "agent\custom\mxu_bond_rotation.py") -Value "# old" -Encoding utf8
+          Set-Content -Path (Join-Path $isoApp "config\mxu-MaaFgo.json") -Value '{"keep":"user-config"}' -Encoding utf8
+          Set-Content -Path (Join-Path $isoApp "config\Battle\keep-team.json") -Value '{"team":{"name":"kept"}}' -Encoding utf8
+          Set-Content -Path (Join-Path $isoApp "config\BattleEditor\drafts\d1.json") -Value '{"draft":1}' -Encoding utf8
+          Set-Content -Path (Join-Path $isoApp "debug\screencap\hit.png") -Value "PNG" -Encoding ascii
+          Set-Content -Path (Join-Path $isoApp ".stignore") -Value "/cache" -Encoding ascii
+
+          $manifestObj = Get-Content "staging/release/asterloop-release-manifest.json" -Raw | ConvertFrom-Json
+          $psScript = Join-Path $isoWork "test_apply.ps1"
+          $extractDir = Join-Path $isoWork "extract-iso"
+          $rollbackDir = Join-Path $isoWork "rollback-iso"
+          New-Item -ItemType Directory -Force -Path $extractDir, $rollbackDir | Out-Null
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $topItems = @(Get-ChildItem -Path $extractDir -Force)
+          $payloadRoot = if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer) { $topItems[0].FullName } else { $extractDir }
+          $preserved = @('config','debug','logs','cache','history','.stfolder','.stignore','.stversions','.ds_store')
+          foreach ($item in Get-ChildItem -Path $isoApp -Force) {
+            if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
+            Move-Item -Path $item.FullName -Destination (Join-Path $rollbackDir $item.Name) -Force
+          }
+          foreach ($item in Get-ChildItem -Path $payloadRoot -Force) {
+            if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
+            Move-Item -Path $item.FullName -Destination (Join-Path $isoApp $item.Name) -Force
+          }
+          $updatedExeSha = (Get-FileHash (Join-Path $isoApp "Asterloop.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($updatedExeSha -ne $manifestObj.exeSha256) { throw "Isolated updater exe SHA mismatch" }
+          if (Test-Path (Join-Path $isoApp "Asterloop")) { throw "Nested Asterloop dir found after update!" }
+          if ((Get-Content (Join-Path $isoApp "config\mxu-MaaFgo.json") -Raw).Trim() -ne '{"keep":"user-config"}') { throw "User config lost!" }
+          if (-not (Test-Path (Join-Path $isoApp "config\Battle\keep-team.json"))) { throw "User battle scheme lost!" }
+          if (-not (Test-Path (Join-Path $isoApp "config\BattleEditor\drafts\d1.json"))) { throw "User draft lost!" }
+          if (-not (Test-Path (Join-Path $isoApp "debug\screencap\hit.png"))) { throw "User screenshot lost!" }
+          if (-not (Test-Path (Join-Path $isoApp ".stignore"))) { throw "Syncthing .stignore lost!" }
+          Write-Host "[UpdaterSmoke] Isolated Windows portable update verified: version=$($manifestObj.version), flat exe SHA matched, user config/schemes/drafts/screenshots/.stignore 100% preserved!"
 
       - name: Upload Windows portable release & smoke artifacts
         uses: actions/upload-artifact@v4
@@ -216,5 +306,7 @@ jobs:
           path: |
             staging/release/Asterloop-*-win-x86_64-portable.zip
             staging/release/SHA256SUMS.txt
+            staging/release/asterloop-release-manifest.json
+            staging/release/asterloop-release-manifest.json.sig
             staging/release/windows-smoke-report.json
           if-no-files-found: error

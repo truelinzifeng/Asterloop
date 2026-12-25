@@ -784,6 +784,7 @@ export interface FarmingSubmissionPlan {
   effectiveSupportText: string;
   effectiveBondRotationText: string;
   effectiveBondRotationCandidates?: string[];
+  effectiveBondRotationCandidateIds?: number[];
   effectiveBondRotationConflicts?: string[];
   effectiveStrategyText: string;
   effectiveAppleText: string;
@@ -1342,6 +1343,7 @@ export function buildFarmingSubmissionPlan(params: {
       return {
         text: '关闭（本次不换人）',
         candidates: [] as string[],
+        candidateIds: [] as number[],
         conflicts: [] as string[],
       };
     }
@@ -1360,6 +1362,7 @@ export function buildFarmingSubmissionPlan(params: {
       return {
         text: `本任务设置：${trigText} · ${slotText} · ${ids.length} 名候选`,
         candidates: names,
+        candidateIds: ids,
         conflicts,
       };
     }
@@ -1376,13 +1379,24 @@ export function buildFarmingSubmissionPlan(params: {
       return {
         text: `沿用方案：${trigText} · ${slotText} · ${schemeRot.servantIds.length} 名候选`,
         candidates: names,
+        candidateIds: schemeRot.servantIds,
         conflicts,
       };
     }
     if (matchedScheme) {
-      return { text: '沿用方案：方案未启用换人', candidates: [] as string[], conflicts: [] as string[] };
+      return {
+        text: '沿用方案：方案未启用换人',
+        candidates: [] as string[],
+        candidateIds: [] as number[],
+        conflicts: [] as string[],
+      };
     }
-    return { text: '沿用方案配置', candidates: [] as string[], conflicts: [] as string[] };
+    return {
+      text: '沿用方案配置',
+      candidates: [] as string[],
+      candidateIds: [] as number[],
+      conflicts: [] as string[],
+    };
   })();
   const effectiveBondRotationText = effectiveRotationInfo.text;
 
@@ -1439,6 +1453,7 @@ export function buildFarmingSubmissionPlan(params: {
     effectiveSupportText,
     effectiveBondRotationText,
     effectiveBondRotationCandidates: effectiveRotationInfo.candidates,
+    effectiveBondRotationCandidateIds: effectiveRotationInfo.candidateIds,
     effectiveBondRotationConflicts: effectiveRotationInfo.conflicts,
     effectiveStrategyText,
     effectiveAppleText,

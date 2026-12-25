@@ -140,7 +140,21 @@ try {
         agentDirExists  = Test-Path (Join-Path $AppDir "agent")
     }
 
-    # 7. Verify second launch triggers single-instance guard (exits cleanly without crash)
+    # 7. Verify Asterloop self-updater status endpoint & version
+    $upd = Invoke-RestMethod -Uri "$apiBase/api/asterloop-update/status" -TimeoutSec 10
+    if ($upd.repo -ne "truelinzifeng/Asterloop" -or [string]::IsNullOrWhiteSpace($upd.currentVersion)) {
+        throw "Unexpected /api/asterloop-update/status response"
+    }
+    $report.checks.asterloopUpdater = [ordered]@{
+        ok             = $true
+        currentVersion = $upd.currentVersion
+        repo           = $upd.repo
+        autoUpdate     = $upd.autoUpdate
+        stagingDir     = $upd.stagingDir
+    }
+    Write-Host "[Smoke] /api/asterloop-update/status OK (v$($upd.currentVersion), staging=$($upd.stagingDir))"
+
+    # 8. Verify second launch triggers single-instance guard (exits cleanly without crash)
     $dup = Start-Process -FilePath $exePath -WorkingDirectory $AppDir -PassThru
     $dupExited = $dup.WaitForExit(8000)
     $report.checks.singleInstance = [ordered]@{

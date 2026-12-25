@@ -160,7 +160,7 @@ export function ApplePopoverPicker({
           role="listbox"
           aria-label="选择体力恢复苹果"
           data-testid={`${testIdPrefix}-apple-popover`}
-          className="mg-apple-popover"
+          className={`mg-apple-popover${testIdPrefix === 'confirm' ? ' mg-apple-popover--right' : ''}`}
         >
           {PERSONAL_APPLE_OPTIONS.map((opt) => {
             const selected = opt.value === value;

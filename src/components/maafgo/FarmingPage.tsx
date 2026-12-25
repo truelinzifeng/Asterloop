@@ -14,12 +14,10 @@ import {
   SlidersHorizontal,
   StopCircle,
   Swords,
-  Users,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import {
-  BOND_ROTATION_LEVEL_OPTIONS,
   buildBondRotationConflicts,
   ensureBackgroundGameDataRefresh,
   FARMING_OPT,
@@ -32,7 +30,6 @@ import {
   formatBondRotationSlots,
   formatBondRotationTriggers,
   formatSchemeMeta,
-  getServantDisplayName,
   listBattleSchemes,
   loadBattleCatalog,
   parseSchemeBondRotation,
@@ -63,7 +60,8 @@ import {
   TeamPreviewStrip,
   TeapotToggle,
 } from './MaafgoFarmingControls';
-import { ServantFace, ServantPickerModal } from './ServantPickerModal';
+import { BondCandidateAvatarGrid, BondTriggerPopover } from './BondRotationControls';
+import { ServantPickerModal } from './ServantPickerModal';
 import { toast } from 'sonner';
 
 const SLOT_OPTIONS = [
@@ -621,9 +619,9 @@ export function FarmingPage() {
             )}
           </div>
 
-          {/* 本地方案列表：向下铺到固定底栏上方，固定标题/搜索/刷新，列表内部滚动，首屏完整展示 6 行 */}
+          {/* 本地方案列表：随内容自然收放，方案多时在合理高度内平滑滚动，不把空白框硬撑到底部 */}
           <div
-            className="mg-card flex flex-col flex-1 min-h-0 overflow-hidden"
+            className="mg-card flex flex-col max-h-[min(460px,52vh)] min-h-0 overflow-hidden"
             data-testid="scheme-list-card"
           >
             <div className="flex items-center justify-between gap-2.5 px-4 py-2.5 border-b border-border shrink-0">
@@ -769,6 +767,12 @@ export function FarmingPage() {
   const schemeBondRot = parseSchemeBondRotation(matchedScheme);
   const customBondRot = state.bondRotationCustom;
 
+  const readLiveCustomBondRot = () => {
+    const liveInst = useAppStore.getState().getActiveInstance();
+    const liveTask = findActiveFarmingTask(liveInst, effectiveMode);
+    return readFarmingState(liveTask).bondRotationCustom;
+  };
+
   const writeBondRotationTriggers = (nextMax: boolean, nextLevels: number[]) => {
     const sortedLevels = Array.from(
       new Set(nextLevels.filter((n) => Number.isInteger(n) && n >= 9 && n <= 15)),
@@ -780,6 +784,19 @@ export function FarmingPage() {
     setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', sortedLevels.join(','));
   };
 
+  const toggleBondTriggerMax = () => {
+    const live = readLiveCustomBondRot();
+    writeBondRotationTriggers(!live.replaceMax, live.replaceLevels);
+  };
+
+  const toggleBondTriggerLevel = (lv: number) => {
+    const live = readLiveCustomBondRot();
+    const next = live.replaceLevels.includes(lv)
+      ? live.replaceLevels.filter((x) => x !== lv)
+      : [...live.replaceLevels, lv];
+    writeBondRotationTriggers(live.replaceMax, next);
+  };
+
   const writeBondRotationSlots = (nextSlots: number[]) => {
     const clean = Array.from(
       new Set(nextSlots.filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)),
@@ -788,6 +805,14 @@ export function FarmingPage() {
       FARMING_OPT.BOND_ROTATION_SLOTS,
       clean.map((n) => `slot${n}`),
     );
+  };
+
+  const toggleBondSlot = (slotNum: number) => {
+    const live = readLiveCustomBondRot();
+    const next = live.slots.includes(slotNum)
+      ? live.slots.filter((x) => x !== slotNum)
+      : [...live.slots, slotNum];
+    writeBondRotationSlots(next);
   };
 
   const writeBondRotationCandidates = (ids: number[]) => {
@@ -924,31 +949,13 @@ export function FarmingPage() {
                     </strong>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {schemeBondRot.servantIds.slice(0, 6).map((sid, idx) => (
-                    <span
-                      key={sid}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-primary border border-border text-[11.5px]"
-                      title={`#${idx + 1} ${getServantDisplayName(sid)}`}
-                    >
-                      <span className="text-accent font-semibold">#{idx + 1}</span>
-                      <ServantFace
-                        id={sid}
-                        name={getServantDisplayName(sid)}
-                        region={editorRegion}
-                        size={18}
-                      />
-                      <span className="max-w-[72px] truncate text-text-primary">
-                        {getServantDisplayName(sid)}
-                      </span>
-                    </span>
-                  ))}
-                  {schemeBondRot.servantIds.length > 6 && (
-                    <span className="text-[11.5px] text-text-muted">
-                      等共 {schemeBondRot.servantIds.length} 名
-                    </span>
-                  )}
-                </div>
+                <BondCandidateAvatarGrid
+                  servantIds={schemeBondRot.servantIds}
+                  region={editorRegion}
+                  catalog={catalog}
+                  editable={false}
+                  testId="bond-rot-inherit-avatars"
+                />
               </>
             ) : (
               <div className="text-[12px] text-text-muted">
@@ -985,58 +992,17 @@ export function FarmingPage() {
         )}
 
         {state.bondRotationMode === 'custom' && (
-          <div className="space-y-2.5" data-testid="bond-rot-custom-panel">
-            <div className="space-y-1.5">
-              <div className="text-[12px] text-text-secondary">
-                触发条件（可多选；命中结算页自动留图）
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  data-testid="bond-rot-trigger-max"
-                  data-active={customBondRot.replaceMax}
-                  disabled={isRunning}
-                  onClick={() =>
-                    writeBondRotationTriggers(
-                      !customBondRot.replaceMax,
-                      customBondRot.replaceLevels,
-                    )
-                  }
-                  className="mg-slot-chip"
-                >
-                  满绊
-                </button>
-                {BOND_ROTATION_LEVEL_OPTIONS.map((lv) => {
-                  const active = customBondRot.replaceLevels.includes(lv);
-                  return (
-                    <button
-                      key={lv}
-                      type="button"
-                      data-testid={`bond-rot-level-${lv}`}
-                      data-active={active}
-                      disabled={isRunning}
-                      onClick={() => {
-                        const next = active
-                          ? customBondRot.replaceLevels.filter((x) => x !== lv)
-                          : [...customBondRot.replaceLevels, lv];
-                        writeBondRotationTriggers(customBondRot.replaceMax, next);
-                      }}
-                      className="mg-slot-chip"
-                    >
-                      {lv}级
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="text-[11px] text-text-muted leading-snug">
-                升至 10/11 命中「10级」，单选「满绊」不命中；已在该等级且无新升级不重复触发。
-              </div>
-            </div>
+          <div className="space-y-3" data-testid="bond-rot-custom-panel">
+            <BondTriggerPopover
+              replaceMax={customBondRot.replaceMax}
+              replaceLevels={customBondRot.replaceLevels}
+              disabled={isRunning}
+              onToggleMax={toggleBondTriggerMax}
+              onToggleLevel={toggleBondTriggerLevel}
+            />
 
             <div className="space-y-1.5">
-              <div className="text-[12px] text-text-secondary">
-                后排参与号位（自动保护前排与助战）
-              </div>
+              <div className="text-[12.5px] font-medium text-text-secondary">后排号位</div>
               <div className="grid grid-cols-3 gap-1.5">
                 {[4, 5, 6].map((slotNum) => {
                   const active = customBondRot.slots.includes(slotNum);
@@ -1047,12 +1013,7 @@ export function FarmingPage() {
                       data-testid={`bond-rot-slot-${slotNum}`}
                       data-active={active}
                       disabled={isRunning}
-                      onClick={() => {
-                        const next = active
-                          ? customBondRot.slots.filter((x) => x !== slotNum)
-                          : [...customBondRot.slots, slotNum];
-                        writeBondRotationSlots(next);
-                      }}
+                      onClick={() => toggleBondSlot(slotNum)}
                       className="mg-slot-chip justify-center w-full"
                     >
                       {slotNum} 号位
@@ -1064,67 +1025,40 @@ export function FarmingPage() {
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] text-text-secondary">
-                  候选名单（按序替补 · {customBondRot.servantIds.length} 名）
+                <span className="text-[12.5px] font-medium text-text-secondary">
+                  候选顺序{customBondRot.servantIds.length > 0 ? `（${customBondRot.servantIds.length}）` : ''}
                 </span>
-                {catalogError && (
+                <div className="flex items-center gap-2">
+                  {catalogError && (
+                    <button
+                      type="button"
+                      onClick={() => void fetchCatalog(true)}
+                      className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                    >
+                      重试资料
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void fetchCatalog(true)}
-                    className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                    data-testid="bond-rot-manage-btn"
+                    disabled={isRunning}
+                    onClick={() => setBondPickerOpen(true)}
+                    className="text-[12px] text-accent hover:underline cursor-pointer disabled:opacity-50"
                   >
-                    重试资料
+                    {customBondRot.servantIds.length > 0 ? '编辑名单' : '选择从者'}
                   </button>
-                )}
+                </div>
               </div>
-              <button
-                type="button"
-                data-testid="bond-rot-open-picker"
+              <BondCandidateAvatarGrid
+                servantIds={customBondRot.servantIds}
+                region={editorRegion}
+                catalog={catalog}
+                editable
                 disabled={isRunning}
-                onClick={() => setBondPickerOpen(true)}
-                className="w-full rounded-lg border border-border bg-bg-secondary/50 hover:bg-bg-hover/70 p-2 text-left transition-colors cursor-pointer disabled:opacity-50 space-y-1.5"
-              >
-                {customBondRot.servantIds.length === 0 ? (
-                  <div className="flex items-center justify-between text-[12.5px] text-text-muted py-0.5">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5" />
-                      <span>点击选择并排序候选从者…</span>
-                    </span>
-                    <span className="text-accent text-[12px]">选择</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {customBondRot.servantIds.slice(0, 6).map((sid, idx) => (
-                        <span
-                          key={sid}
-                          data-testid={`bond-rot-chip-${sid}`}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-primary border border-border text-[11.5px]"
-                        >
-                          <span className="text-accent font-semibold tabular-nums">#{idx + 1}</span>
-                          <ServantFace
-                            id={sid}
-                            name={getServantDisplayName(sid)}
-                            region={editorRegion}
-                            size={18}
-                          />
-                          <span className="max-w-[70px] truncate text-text-primary">
-                            {getServantDisplayName(sid)}
-                          </span>
-                        </span>
-                      ))}
-                      {customBondRot.servantIds.length > 6 && (
-                        <span className="text-[11.5px] text-accent font-medium">
-                          +{customBondRot.servantIds.length - 6} 名
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11.5px] text-accent text-right">
-                      点击增删或调整替补顺序 →
-                    </div>
-                  </>
-                )}
-              </button>
+                testId="bond-rot-avatar-grid"
+                onReorder={writeBondRotationCandidates}
+                onOpenPicker={() => setBondPickerOpen(true)}
+              />
             </div>
           </div>
         )}

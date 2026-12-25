@@ -403,6 +403,12 @@ pub fn run() {
             commands::battle_editor::get_battle_editor_status,
             commands::battle_editor::stop_battle_editor,
             commands::game_data::refresh_game_data,
+            // 星回 Asterloop 自身更新器（Ed25519 验签 + 同步区外暂存 + 退出后安全替换）
+            commands::asterloop_update::get_asterloop_update_status,
+            commands::asterloop_update::check_asterloop_update,
+            commands::asterloop_update::set_asterloop_auto_update,
+            commands::asterloop_update::set_asterloop_update_guards,
+            commands::asterloop_update::request_asterloop_relaunch_update,
         ])
         .on_window_event(|window, event| {
             match event {
@@ -475,6 +481,7 @@ pub fn run() {
             // 更新后重启会在 Exit 回调之后拉起新进程，须先释放单实例锁
             #[cfg(windows)]
             single_instance::release();
+            commands::asterloop_update::launch_deferred_update_on_exit();
         }
     };
 

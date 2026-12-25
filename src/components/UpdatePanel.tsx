@@ -9,6 +9,10 @@ import {
   RefreshCw,
   AlertTriangle,
   FileText,
+  CheckCircle2,
+  ShieldCheck,
+  RotateCw,
+  Sparkles,
 } from 'lucide-react';
 import { useAppStore, type DownloadProgress } from '@/stores/appStore';
 import { simpleMarkdownToHtml } from '@/services/contentResolver';
@@ -23,6 +27,15 @@ import {
   formatAnnouncementDate,
   isUpstreamNewerThanLocal,
 } from '@/services/announcementService';
+import {
+  checkAsterloopUpdateNow,
+  fetchAsterloopUpdateStatus,
+  getCachedAsterloopUpdateStatus,
+  requestAsterloopRelaunchAndUpdate,
+  setAsterloopAutoUpdateEnabled,
+  subscribeAsterloopUpdateStatus,
+  type AsterloopUpdateStatus,
+} from '@/services/asterloopUpdateService';
 import { isSingleInstanceFeatureNav } from '@/utils/featureNavigation';
 import { proxySettingsForUpdateDownload } from '@/services/proxyService';
 import { DownloadProgressBar, useOpenUpdateSettings } from './UpdateInfoCard';
@@ -54,8 +67,24 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     setShowInstallConfirmModal,
   } = useAppStore();
   const isAnnouncementOnly = isSingleInstanceFeatureNav(projectInterface);
+  const [activeBellTab, setActiveBellTab] = useState<'asterloop' | 'maafgo'>('asterloop');
+  const [asterloopStatus, setAsterloopStatus] = useState<AsterloopUpdateStatus>(() =>
+    getCachedAsterloopUpdateStatus(),
+  );
+  const [togglingAuto, setTogglingAuto] = useState(false);
+  const [relaunching, setRelaunching] = useState(false);
+  const [relaunchErr, setRelaunchErr] = useState<string | null>(null);
   const [refreshingAnnouncement, setRefreshingAnnouncement] = useState(false);
   const [announcementError, setAnnouncementError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAnnouncementOnly) return;
+    const unsub = subscribeAsterloopUpdateStatus(() => {
+      setAsterloopStatus(getCachedAsterloopUpdateStatus());
+    });
+    void fetchAsterloopUpdateStatus();
+    return unsub;
+  }, [isAnnouncementOnly]);
   const position = useAnchoredPanelPosition(
     anchorRef,
     panelRef,
@@ -237,20 +266,53 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
     return cdkErrorCodes.includes(updateInfo.errorCode);
   }, [updateInfo?.errorCode]);
 
-  // 个人模式：纯只读上游版本公告面板（无下载、无安装、无重启更新、不唤起浏览器）
+  // 个人模式：铃铛内清晰区分「星回更新」与只读「MaaFgo 公告」（绝不恢复 MaaFgo 覆盖更新）
   if (isAnnouncementOnly) {
-    const localVersion = projectInterface?.version || '未知';
+    const localBizVersion = projectInterface?.version || '未知';
     const upstreamVersion = updateInfo?.versionName || '尚未获取';
     const pubDate = formatAnnouncementDate(updateInfo?.publishedAt);
     const noteHtml = updateInfo?.releaseNote
       ? simpleMarkdownToHtml(updateInfo.releaseNote)
       : '';
+    const asterloopNotesHtml = asterloopStatus.releaseNotes
+      ? simpleMarkdownToHtml(asterloopStatus.releaseNotes)
+      : '';
+    const isCheckingAsterloop =
+      asterloopStatus.state === 'checking' ||
+      asterloopStatus.state === 'downloading' ||
+      asterloopStatus.state === 'verifying';
+
+    const handleToggleAutoUpdate = async () => {
+      setTogglingAuto(true);
+      try {
+        await setAsterloopAutoUpdateEnabled(!asterloopStatus.autoUpdate);
+      } finally {
+        setTogglingAuto(false);
+      }
+    };
+
+    const handleManualCheckAsterloop = async () => {
+      setRelaunchErr(null);
+      await checkAsterloopUpdateNow(true);
+    };
+
+    const handleRelaunchUpdate = async () => {
+      setRelaunchErr(null);
+      setRelaunching(true);
+      try {
+        await requestAsterloopRelaunchAndUpdate();
+      } catch (err) {
+        setRelaunchErr(err instanceof Error ? err.message : '当前无法立即重启更新');
+        setRelaunching(false);
+      }
+    };
+
     return (
       <div
         ref={panelRef}
         data-skin-slot="update-popover"
         data-testid="readonly-announcement-panel"
-        className="mxu-overlay-surface fixed z-50 w-96 bg-bg-secondary rounded-xl shadow-lg border border-border overflow-hidden animate-in"
+        className="mxu-overlay-surface fixed z-50 w-[404px] bg-bg-secondary rounded-xl shadow-xl border border-border overflow-hidden animate-in"
         style={{
           top: position.top,
           left: position.left,
@@ -259,72 +321,229 @@ export function UpdatePanel({ onClose, anchorRef }: UpdatePanelProps) {
           overflowY: 'auto',
         }}
       >
-        <div className="flex items-center justify-between px-4 py-3 bg-bg-tertiary border-b border-border">
-          <div className="flex items-center gap-2 min-w-0">
-            <FileText className="w-4 h-4 text-accent shrink-0" />
-            <span className="text-sm font-medium text-text-primary truncate">上游版本公告（只读）</span>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-bg-tertiary border-b border-border">
+          <div className="mg-seg" role="tablist" aria-label="公告与更新切换">
             <button
               type="button"
-              data-testid="announcement-refresh-btn"
-              disabled={refreshingAnnouncement}
-              onClick={() => void handleRefreshAnnouncement()}
-              className="p-1 rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-              title="刷新公告"
+              role="tab"
+              aria-selected={activeBellTab === 'asterloop'}
+              data-testid="update-tab-asterloop"
+              data-active={activeBellTab === 'asterloop'}
+              onClick={() => setActiveBellTab('asterloop')}
+              className="mg-seg__item text-[12.5px] px-2.5 py-1 inline-flex items-center gap-1.5"
             >
-              <RefreshCw className={clsx('w-3.5 h-3.5', refreshingAnnouncement && 'animate-spin')} />
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>星回更新</span>
+              {(asterloopStatus.hasUpdate || asterloopStatus.stagedVersion) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-accent" />
+              )}
             </button>
             <button
               type="button"
-              onClick={onClose}
-              className="p-1 rounded-md hover:bg-bg-hover transition-colors cursor-pointer"
-              aria-label="关闭"
+              role="tab"
+              aria-selected={activeBellTab === 'maafgo'}
+              data-testid="update-tab-maafgo"
+              data-active={activeBellTab === 'maafgo'}
+              onClick={() => setActiveBellTab('maafgo')}
+              className="mg-seg__item text-[12.5px] px-2.5 py-1 inline-flex items-center gap-1.5"
             >
-              <X className="w-4 h-4 text-text-muted" />
+              <FileText className="w-3.5 h-3.5" />
+              <span>MaaFgo 公告</span>
+              {updateInfo?.hasUpdate && <span className="w-1.5 h-1.5 rounded-full bg-warning" />}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-md hover:bg-bg-hover transition-colors cursor-pointer shrink-0"
+            aria-label="关闭"
+          >
+            <X className="w-4 h-4 text-text-muted" />
+          </button>
         </div>
 
-        <div className="p-4 space-y-3">
-          <div className="grid grid-cols-2 gap-2 text-xs rounded-lg border border-border bg-bg-tertiary/50 p-2.5">
-            <div>
-              <div className="text-text-muted">本机业务版本</div>
-              <div className="font-mono font-semibold text-text-primary mt-0.5" data-testid="announcement-local-version">
-                {localVersion}
+        {activeBellTab === 'asterloop' ? (
+          <div className="p-4 space-y-3" data-testid="asterloop-update-tab-body">
+            <div className="grid grid-cols-2 gap-2 text-xs rounded-lg border border-border bg-bg-tertiary/50 p-2.5">
+              <div>
+                <div className="text-text-muted">星回当前版本</div>
+                <div
+                  className="font-mono font-semibold text-text-primary mt-0.5"
+                  data-testid="asterloop-current-version"
+                >
+                  v{asterloopStatus.currentVersion}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">远端最新可用</div>
+                <div
+                  className="font-mono font-semibold text-accent mt-0.5"
+                  data-testid="asterloop-latest-version"
+                >
+                  {asterloopStatus.stagedVersion
+                    ? `v${asterloopStatus.stagedVersion}（已就绪）`
+                    : asterloopStatus.latestVersion
+                      ? `v${asterloopStatus.latestVersion}`
+                      : '尚未检查'}
+                </div>
               </div>
             </div>
-            <div>
-              <div className="text-text-muted">上游最新公告</div>
-              <div className="font-mono font-semibold text-accent mt-0.5" data-testid="announcement-upstream-version">
-                {upstreamVersion}
-                {pubDate && <span className="ml-1.5 font-sans font-normal text-text-muted">{pubDate}</span>}
+
+            <div className="flex items-center justify-between gap-2 text-[12.5px] py-0.5">
+              <span className="text-text-secondary">启动后自动检查并后台下载新版</span>
+              <button
+                type="button"
+                role="switch"
+                data-testid="asterloop-auto-update-switch"
+                aria-checked={asterloopStatus.autoUpdate}
+                disabled={togglingAuto}
+                onClick={() => void handleToggleAutoUpdate()}
+                className="mg-switch"
+              />
+            </div>
+
+            {asterloopStatus.state === 'staged' && asterloopStatus.stagedVersion && (
+              <div
+                className="rounded-lg border border-accent/35 bg-accent/10 p-3 space-y-2 text-[12.5px]"
+                data-testid="asterloop-staged-banner"
+              >
+                <div className="flex items-start gap-2 text-text-primary">
+                  <ShieldCheck className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold">
+                      星回 v{asterloopStatus.stagedVersion} 已完成签名与完整性校验
+                    </div>
+                    <div className="text-[12px] text-text-secondary mt-0.5">
+                      下载包暂存于同步目录外，将在程序正常退出后自动整套替换并保留个人配置与编队。
+                    </div>
+                  </div>
+                </div>
+                {asterloopStatus.blockReason ? (
+                  <div className="text-[11.5px] text-warning">{asterloopStatus.blockReason}</div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="asterloop-relaunch-update-btn"
+                    disabled={relaunching}
+                    onClick={() => void handleRelaunchUpdate()}
+                    className="mg-btn mg-btn--sm mg-btn--primary w-full"
+                  >
+                    <RotateCw className={clsx('w-3.5 h-3.5', relaunching && 'animate-spin')} />
+                    <span>{relaunching ? '正在准备退出更新…' : '立即退出并更新至新版'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {asterloopStatus.state === 'up_to_date' && !asterloopStatus.stagedVersion && (
+              <div className="flex items-center gap-1.5 text-[12.5px] text-success">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>当前已是最新公开版本</span>
+              </div>
+            )}
+
+            {(asterloopStatus.error || relaunchErr) && (
+              <div className="text-xs text-warning bg-warning/10 border border-warning/30 rounded-md px-2.5 py-2">
+                {relaunchErr || asterloopStatus.error}
+              </div>
+            )}
+
+            {asterloopStatus.lastApplyNote && (
+              <div className="text-[11.5px] text-text-muted bg-bg-tertiary/60 rounded-md px-2.5 py-1.5">
+                上次更新记录：{asterloopStatus.lastApplyNote}
+              </div>
+            )}
+
+            {asterloopNotesHtml && (
+              <div
+                className="prose prose-sm max-h-44 overflow-y-auto text-xs text-text-secondary leading-relaxed border-t border-border/70 pt-2.5"
+                dangerouslySetInnerHTML={{ __html: asterloopNotesHtml }}
+              />
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/70">
+              <span className="text-[11px] text-text-muted truncate">
+                来源：truelinzifeng/Asterloop · Ed25519 验签
+              </span>
+              <button
+                type="button"
+                data-testid="asterloop-check-update-btn"
+                disabled={isCheckingAsterloop}
+                onClick={() => void handleManualCheckAsterloop()}
+                className="mg-btn mg-btn--sm mg-btn--ghost shrink-0"
+              >
+                <RefreshCw className={clsx('w-3.5 h-3.5', isCheckingAsterloop && 'animate-spin')} />
+                <span>{isCheckingAsterloop ? '检查中…' : '手动检查'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 space-y-3" data-testid="maafgo-announcement-tab-body">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-medium text-text-secondary">
+                上游 MaaFgo 发布说明（只读）
+              </span>
+              <button
+                type="button"
+                data-testid="announcement-refresh-btn"
+                disabled={refreshingAnnouncement}
+                onClick={() => void handleRefreshAnnouncement()}
+                className="mg-btn mg-btn--sm mg-btn--ghost"
+                title="刷新 MaaFgo 上游公告"
+              >
+                <RefreshCw className={clsx('w-3.5 h-3.5', refreshingAnnouncement && 'animate-spin')} />
+                <span>刷新</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs rounded-lg border border-border bg-bg-tertiary/50 p-2.5">
+              <div>
+                <div className="text-text-muted">本机业务版本</div>
+                <div
+                  className="font-mono font-semibold text-text-primary mt-0.5"
+                  data-testid="announcement-local-version"
+                >
+                  {localBizVersion}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">上游最新公告</div>
+                <div
+                  className="font-mono font-semibold text-accent mt-0.5"
+                  data-testid="announcement-upstream-version"
+                >
+                  {upstreamVersion}
+                  {pubDate && (
+                    <span className="ml-1.5 font-sans font-normal text-text-muted">{pubDate}</span>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
-          {announcementError && (
-            <div className="text-xs text-warning bg-warning/10 border border-warning/30 rounded-md px-2.5 py-2">
-              {announcementError}
+            {announcementError && (
+              <div className="text-xs text-warning bg-warning/10 border border-warning/30 rounded-md px-2.5 py-2">
+                {announcementError}
+              </div>
+            )}
+
+            {noteHtml ? (
+              <div
+                className="prose prose-sm max-h-60 overflow-y-auto text-xs text-text-secondary leading-relaxed border-t border-border/70 pt-2.5 [&_a]:pointer-events-none [&_a]:no-underline [&_a]:text-text-secondary"
+                data-testid="announcement-body"
+                dangerouslySetInnerHTML={{ __html: noteHtml }}
+              />
+            ) : (
+              <div className="text-xs text-text-muted py-3 text-center">
+                暂无已缓存的 MaaFgo 上游公告，可点击右上角刷新获取文本。
+              </div>
+            )}
+
+            <div className="text-[11.5px] text-text-muted border-t border-border/70 pt-2">
+              此处仅展示上游 MaaFgo 发布说明，不提供 MaaFgo 覆盖更新。星回更新请使用左侧「星回更新」。
             </div>
-          )}
-
-          {noteHtml ? (
-            <div
-              className="prose prose-sm max-h-64 overflow-y-auto text-xs text-text-secondary leading-relaxed border-t border-border/70 pt-2.5 [&_a]:pointer-events-none [&_a]:no-underline [&_a]:text-text-secondary"
-              data-testid="announcement-body"
-              dangerouslySetInnerHTML={{ __html: noteHtml }}
-            />
-          ) : (
-            <div className="text-xs text-text-muted py-3 text-center">
-              暂无已缓存的上游公告，可点击右上角刷新获取文本。
-            </div>
-          )}
-
-          <div className="text-[11.5px] text-text-muted border-t border-border/70 pt-2">
-            个人定制版已关闭自动更新、下载与覆盖安装，仅拉取上游发布公告文本。
           </div>
-        </div>
+        )}
       </div>
     );
   }

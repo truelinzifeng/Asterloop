@@ -20,21 +20,21 @@
 
 ## 快速下载（Windows x64 绿色版）
 
-- **最新预发布页**：<https://github.com/truelinzifeng/Asterloop/releases/tag/v1.1.0-rc.1>
-- **Windows x64 便携包直达**：[`Asterloop-v1.1.0-rc.1-win-x86_64-portable.zip`](https://github.com/truelinzifeng/Asterloop/releases/download/v1.1.0-rc.1/Asterloop-v1.1.0-rc.1-win-x86_64-portable.zip)（附 [`SHA256SUMS.txt`](https://github.com/truelinzifeng/Asterloop/releases/download/v1.1.0-rc.1/SHA256SUMS.txt)）
+- **最新预发布页**：<https://github.com/truelinzifeng/Asterloop/releases/tag/v1.2.0-rc.1>
+- **Windows x64 便携包直达**：[`Asterloop-v1.2.0-rc.1-win-x86_64-portable.zip`](https://github.com/truelinzifeng/Asterloop/releases/download/v1.2.0-rc.1/Asterloop-v1.2.0-rc.1-win-x86_64-portable.zip)（附 [`SHA256SUMS.txt`](https://github.com/truelinzifeng/Asterloop/releases/download/v1.2.0-rc.1/SHA256SUMS.txt) 与 Ed25519 签名清单）
 - 解压后双击目录内的 **`Asterloop.exe`** 即可使用（Windows 10/11 通常已自带 WebView2 Runtime）。
 
 ---
 
 ## 界面预览
 
-| 普通周回（自动编队与细项） | 终章柱子战（羁绊换人与 3★/4★/5★ 种火） |
+| 普通周回（完整编队预览与收放方案卡） | 终章柱子战（方形头像拖拽调序与触发条件浮层） |
 | --- | --- |
 | ![普通周回](./docs/screenshots/01_farming_normal.png) | ![柱子战](./docs/screenshots/02_farming_pillar_5star.png) |
 
-| 柱子战执行确认弹窗（条件 / 号位 / 候选顺序） | 友情与搓丸子（自动喂从者选人弹窗） |
+| 柱子战执行确认弹窗（同序头像与准确回合） | 铃铛（星回自身更新与只读 MaaFgo 公告） |
 | --- | --- |
-| ![确认弹窗](./docs/screenshots/03_pillar_confirm_modal.png) | ![搓丸子选人](./docs/screenshots/05_fpce_feed_picker.png) |
+| ![确认弹窗](./docs/screenshots/03_pillar_confirm_modal.png) | ![星回更新](./docs/screenshots/05_bell_asterloop_update.png) |
 
 ---
 
@@ -54,12 +54,13 @@
 2. **终章柱子战 · 羁绊换人与满仓售种火**：
    - 右栏直接配置「羁绊换人」（`关闭` / `沿用方案` / `本任务设置`），沿用方案时可预览名单、进入编队编辑或一键「转为本任务修改」而不改写原编队；
    - 支持后排 `4`、`5`、`6` 号位独立选择，触发条件支持 `满绊` 与指定 `9–15` 级多选（升至 `10/11` 命中指定 10 级、单选满绊时不命中；未新升级不重复触发）；
-   - 候选名单支持搜索、职阶/星级筛选、排序、多选、移除与调序（支持超过 3 人完整传入；浏览排序不改变替补顺序）；
-   - 命中时在离开羁绊结算画面前自动保存截图至 `debug/screencap/`（同场多人命中去重留一张，末场同样留图）；有下一场才按号位替换后排并继续剩余场数，保护前排与助战；
+   - 候选名单改为清晰方形从者头像，支持直接拖拽调序（松手即保存、不误开弹窗）与悬停查看姓名/职阶，点头像或 `+` 打开选人库完整增删与排序（支持超过 3 人完整传入）；
+   - 「触发条件」收成单行下拉浮层，支持连续勾选 `满绊` 与 `9–15` 级并按需查看规则说明；命中后离开结算画面前自动留图至 `debug/screencap/`（末场同样留图），有下一场才按序替补后排；
    - 满仓时出售种火默认关闭，支持独立勾选 `3★` / `4★` / `5★` 任意非空组合，仅出售经验值种火。
-3. **按区服隔离的在线游戏资料与只读公告**：
-   - 按 `CN` / `JP` 独立缓存从者、礼装、御主礼装、道具名称与缺图（NTFS 原子覆盖写入、断网自动保留旧缓存），不改动上游识别资源；
-   - 停用软件内自动更新下载与覆盖安装，保留只读查看上游发布说明。
+3. **星回自身更新与只读 MaaFgo 公告**：
+   - 左下角铃铛区分「星回更新」与只读「MaaFgo 公告」（不恢复 MaaFgo 覆盖更新）；
+   - 星回仅识别 `truelinzifeng/Asterloop` 公开 Releases 中的便携包，支持启动后后台静默检查、下载至同步目录外、校验 Ed25519 发布签名与 SHA-256，并在任务结束、编辑保存且程序正常退出后剥去外层目录整套替换（保留 `config/`、编队、草稿与截图，失败自动回滚，支持关闭自动更新与手动检查）。
+   - 按 `CN` / `JP` 独立缓存从者、礼装、御主礼装、道具名称与缺图（NTFS 原子覆盖写入、断网保留旧缓存）。
 
 ---
 
@@ -79,7 +80,7 @@
 
 | 验证维度 | 当前状态 | 说明 |
 | --- | --- | --- |
-| **Windows x64 启动与基础接口** | **已实测（GitHub Actions `windows-latest`）** | 原生编译 `Asterloop.exe`、嵌入前端、加载 `v2.0.66`、Atlas CN 刷新与 NTFS 原子落盘、缺图补图、单实例互斥量、补丁脚本语法校验均通过 |
+| **Windows x64 启动与隔离更新器** | **已实测（GitHub Actions `windows-latest`）** | 原生编译 `Asterloop.exe`、嵌入前端、加载 `v2.0.66`、Atlas CN 刷新与缺图补图、单实例互斥、Ed25519 签名与隔离便携包整套更新（剥外层目录+保留配置/编队/草稿/截图+失败回滚）均通过 |
 | **自动化逻辑与 Agent 回放** | **已验证（隔离环境）** | 搓丸子选人/目标等级/仅测试从者选择参数校验；柱子战指定 10 级（`10/11` 命中 vs 单选满绊不命中、未新升级不重复触发、末场留图、同场多人单图去重、>3 候选按序替换）与 3★/4★/5★ 种火过滤回放通过 |
 | **真实模拟器 ADB 连接** | **待实机确认** | 构建环境无 Android 模拟器，ADB 实连与真机截图分辨率适配需在 Windows 实机确认 |
 | **真实游戏内实机运行** | **待实机确认** | 柱子战满仓出售 5★ 种火与返回原关续打、真实游戏内指定等级（10~15 级）结算 OCR 截图与换人、自动喂从者真机定位与升级、Windows 内嵌战斗编辑器保存返回均需在实机首轮观察确认 |

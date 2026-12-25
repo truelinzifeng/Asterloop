@@ -1,6 +1,6 @@
 [package]
 name = "mxu"
-version = "1.0.0"
+version = "1.2.0-rc.1"
 description = "星回 Asterloop — FGO 个人工作台（基于 MaaFgo / MXU）"
 authors = ["truelinzifeng", "MXU & MaaFgo contributors"]
 edition = "2021"
@@ -70,6 +70,7 @@ sentry = { version = "0.49.1", default-features = false, features = [
 sysinfo = "0.32"
 machine-uid = "0.5"
 sha2 = "0.10"
+ed25519-dalek = "2"
 
 [dev-dependencies]
 sentry = { version = "0.49.1", default-features = false, features = ["logs", "test"] }

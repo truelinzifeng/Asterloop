@@ -322,6 +322,27 @@ pub async fn start_web_server(
             "/battle-editor/stop",
             axum::routing::post(handle_stop_battle_editor),
         )
+        // 星回 Asterloop 自身更新器 REST 桥接
+        .route(
+            "/asterloop-update/status",
+            get(handle_get_asterloop_update_status),
+        )
+        .route(
+            "/asterloop-update/check",
+            axum::routing::post(handle_check_asterloop_update),
+        )
+        .route(
+            "/asterloop-update/settings",
+            axum::routing::post(handle_set_asterloop_auto_update),
+        )
+        .route(
+            "/asterloop-update/guards",
+            axum::routing::post(handle_set_asterloop_update_guards),
+        )
+        .route(
+            "/asterloop-update/relaunch",
+            axum::routing::post(handle_request_asterloop_relaunch_update),
+        )
         .with_state(state);
 
     // 主路由：API + 静态前端页面
@@ -1663,6 +1684,72 @@ async fn handle_refresh_game_data(
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": format!("刷新任务异常: {error}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_get_asterloop_update_status() -> impl IntoResponse {
+    Json(crate::commands::asterloop_update::get_asterloop_update_status()).into_response()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckAsterloopUpdateRequest {
+    #[serde(default)]
+    download_if_found: bool,
+}
+
+async fn handle_check_asterloop_update(
+    body: Option<Json<CheckAsterloopUpdateRequest>>,
+) -> impl IntoResponse {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let st = crate::commands::asterloop_update::check_asterloop_update(req.download_if_found).await;
+    Json(st).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAsterloopAutoUpdateRequest {
+    enabled: bool,
+}
+
+async fn handle_set_asterloop_auto_update(
+    Json(req): Json<SetAsterloopAutoUpdateRequest>,
+) -> impl IntoResponse {
+    match crate::commands::asterloop_update::set_asterloop_auto_update(req.enabled) {
+        Ok(st) => Json(st).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAsterloopUpdateGuardsRequest {
+    has_running_tasks: bool,
+    battle_editor_dirty: bool,
+}
+
+async fn handle_set_asterloop_update_guards(
+    Json(req): Json<SetAsterloopUpdateGuardsRequest>,
+) -> impl IntoResponse {
+    crate::commands::asterloop_update::set_asterloop_update_guards(
+        req.has_running_tasks,
+        req.battle_editor_dirty,
+    );
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn handle_request_asterloop_relaunch_update() -> impl IntoResponse {
+    match crate::commands::asterloop_update::request_asterloop_relaunch_update() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
     }
