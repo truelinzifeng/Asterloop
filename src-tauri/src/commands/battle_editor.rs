@@ -647,6 +647,16 @@ fn summarize_battle_file(path: &Path, filename: String) -> BattleSchemeSummary {
             .get("replaceNine")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let replace_levels: Vec<i64> = br
+            .get("replaceLevels")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_i64())
+                    .filter(|lv| (9..=15).contains(lv))
+                    .collect()
+            })
+            .unwrap_or_default();
         let valid_candidates = br
             .get("servantIds")
             .and_then(|v| v.as_array())
@@ -657,13 +667,19 @@ fn summarize_battle_file(path: &Path, filename: String) -> BattleSchemeSummary {
             })
             .unwrap_or(0);
         bond_rotation_candidate_count = valid_candidates;
-        if enabled && (replace_max || replace_nine) && valid_candidates > 0 {
+        if enabled && (replace_max || replace_nine || !replace_levels.is_empty()) && valid_candidates > 0 {
             has_bond_rotation = true;
             if replace_max {
                 bond_rotation_triggers.push("max".to_string());
             }
             if replace_nine {
                 bond_rotation_triggers.push("nine".to_string());
+            }
+            for lv in replace_levels {
+                if lv == 9 && replace_nine {
+                    continue;
+                }
+                bond_rotation_triggers.push(format!("lv{lv}"));
             }
         }
     }

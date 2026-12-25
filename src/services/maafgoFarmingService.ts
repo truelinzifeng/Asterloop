@@ -11,6 +11,8 @@ import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { filterTasksForRun, isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import {
   applyPersonalModePipelineGuards,
+  BOND_ROTATION_CANDIDATES_OPT_KEY,
+  BOND_ROTATION_LEVELS_OPT_KEY,
   sanitizeTaskForPersonalMode,
 } from '@/utils/supportSearchPolicy';
 
@@ -93,6 +95,15 @@ export const FARMING_OPT = {
   APPLE_FALLBACK: '消耗完后吃其他苹果',
   TEAPOT: '原生自动战斗是否使用茶壶',
   BOND_ROTATION: '满羁绊自动换人',
+  BOND_ROTATION_TRIGGERS: '换人触发条件',
+  BOND_ROTATION_SLOTS: '参与换人号位',
+  BOND_ROTATION_SOURCE: '换人候选来源',
+  BOND_ROTATION_CAND_1: '换人候选1',
+  BOND_ROTATION_CAND_2: '换人候选2',
+  BOND_ROTATION_CAND_3: '换人候选3',
+  BOND_ROTATION_EXTRA: '换人追加名单',
+  BOND_ROTATION_LEVELS: BOND_ROTATION_LEVELS_OPT_KEY,
+  BOND_ROTATION_CANDIDATES: BOND_ROTATION_CANDIDATES_OPT_KEY,
   BOND_MAX_STOP: '原生自动战斗羁绊满停止',
   BOND_MAX_SLOTS: '原生自动战斗羁绊检查号位',
   BOND_NINE_STOP: '原生自动战斗羁绊9停止',
@@ -153,9 +164,70 @@ export const FP_CE_OPT = {
   SELL_EXP_5: '搓丸子-卖五星',
   SELL_CC: '搓丸子-卖纹章',
   AUTO_FEED: '搓丸子-自动喂从者',
+  FEED_SERVANT: '搓丸子-升级从者',
+  FEED_TARGET_LEVEL: '搓丸子-目标等级',
   QP_FULL: '搓丸子-QP满处理',
   MAX_CYCLES: '搓丸子-循环上限',
 } as const;
+
+export interface ExpballServantOptionMeta {
+  id: number;
+  name: string;
+  collectionNo?: number;
+  className?: string;
+  rarity?: number;
+}
+
+/** 从原版「搓丸子-升级从者」选项定义解析全部合法可选从者 ID 及降级展示信息 */
+export function parseExpballServantCases(projectInterface: ProjectInterface | null | undefined): {
+  allowedIds: Set<number>;
+  fallbackEntries: ExpballServantOptionMeta[];
+} {
+  const allowedIds = new Set<number>();
+  const fallbackEntries: ExpballServantOptionMeta[] = [];
+  const opt = projectInterface?.option?.[FP_CE_OPT.FEED_SERVANT];
+  if (!opt || opt.type !== 'select') {
+    return { allowedIds, fallbackEntries };
+  }
+  for (const c of opt.cases) {
+    if (!c.name || c.name === 'none') continue;
+    const id = Number(c.name.trim());
+    if (!Number.isInteger(id) || id <= 0) continue;
+    allowedIds.add(id);
+    const label = c.label || c.name;
+    // 形如 "2. 阿尔托莉雅·潘德拉贡（5星·剑(saber)）[100100]"
+    const m = label.match(
+      /^(?:(\d+)\.\s*)?(.+?)(?:（(\d+)星·[^()]*\(([^)]+)\)）)?(?:\s*\[\d+\])?$/,
+    );
+    const collectionNo = m?.[1] ? Number(m[1]) : undefined;
+    const name = (m?.[2] ?? label).trim();
+    const rarity = m?.[3] ? Number(m[3]) : undefined;
+    const className = m?.[4] ? m[4].trim() : undefined;
+    fallbackEntries.push({
+      id,
+      name,
+      collectionNo: Number.isFinite(collectionNo) ? collectionNo : undefined,
+      rarity: Number.isFinite(rarity) ? rarity : undefined,
+      className,
+    });
+  }
+  return { allowedIds, fallbackEntries };
+}
+
+export function validateFeedTargetLevel(raw: string): {
+  valid: boolean;
+  value: number | null;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: false, value: null, error: '请填写目标等级（1–120）' };
+  }
+  if (!/^([1-9][0-9]?|1[01][0-9]|120)$/.test(trimmed)) {
+    return { valid: false, value: null, error: '目标等级需为 1–120 的整数' };
+  }
+  return { valid: true, value: Number(trimmed) };
+}
 
 export interface BattleSchemeSlot {
   index: number;
@@ -275,6 +347,9 @@ export interface BattleCatalogItem {
   name: string;
   nameJp?: string;
   collectionNo?: number;
+  className?: string;
+  rarity?: number;
+  aliases?: string[];
   faceUrl?: string;
   source?: string;
 }
@@ -474,6 +549,197 @@ export function getMysticCodeDisplayName(mysticCodeId: number | null): string {
   return `御主礼装 #${mysticCodeId}`;
 }
 
+export const BOND_ROTATION_LEVEL_OPTIONS = [9, 10, 11, 12, 13, 14, 15] as const;
+
+export interface CustomBondRotationState {
+  replaceMax: boolean;
+  replaceLevels: number[];
+  slots: number[];
+  source: 'manual' | 'plan';
+  servantIds: number[];
+}
+
+export interface SchemeBondRotationSummary {
+  enabled: boolean;
+  replaceMax: boolean;
+  replaceLevels: number[];
+  slots: number[];
+  servantIds: number[];
+}
+
+export function parseSchemeBondRotation(
+  scheme: BattleSchemeSummary | null | undefined,
+): SchemeBondRotationSummary | null {
+  const raw = scheme?.bondRotationRaw;
+  if (!raw || typeof raw !== 'object') return null;
+  const enabled = raw.enabled === true;
+  const replaceMax = raw.replaceMax === true;
+  const levelSet = new Set<number>();
+  if (raw.replaceNine === true) levelSet.add(9);
+  if (Array.isArray(raw.replaceLevels)) {
+    for (const v of raw.replaceLevels) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 9 && n <= 15) levelSet.add(n);
+    }
+  }
+  const slots = Array.isArray(raw.slots)
+    ? raw.slots.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)
+    : [1, 2, 3, 4, 5, 6];
+  const servantIds: number[] = [];
+  const seen = new Set<number>();
+  if (Array.isArray(raw.servantIds)) {
+    for (const v of raw.servantIds) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        servantIds.push(n);
+      }
+    }
+  }
+  return {
+    enabled: enabled && servantIds.length > 0,
+    replaceMax,
+    replaceLevels: Array.from(levelSet).sort((a, b) => a - b),
+    slots: slots.length > 0 ? Array.from(new Set(slots)).sort((a, b) => a - b) : [4, 5, 6],
+    servantIds,
+  };
+}
+
+export function readCustomBondRotationState(
+  values: Record<string, OptionValue>,
+): CustomBondRotationState {
+  const triggers = readCheckboxOpt(values, FARMING_OPT.BOND_ROTATION_TRIGGERS, []);
+  const replaceMax = triggers.includes('max');
+  const levelSet = new Set<number>();
+  if (triggers.includes('nine')) levelSet.add(9);
+  const rawLevels = readInputOpt(values, FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', '');
+  for (const tok of rawLevels.split(/[\s,、;|]+/)) {
+    const n = Number(tok.trim());
+    if (Number.isInteger(n) && n >= 9 && n <= 15) levelSet.add(n);
+  }
+
+  const slotNames = readCheckboxOpt(values, FARMING_OPT.BOND_ROTATION_SLOTS, [
+    'slot4',
+    'slot5',
+    'slot6',
+  ]);
+  const slots = slotNames
+    .map((s) => Number(s.replace(/^slot/, '')))
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 6);
+
+  const source = readSelectOpt<'manual' | 'plan'>(
+    values,
+    FARMING_OPT.BOND_ROTATION_SOURCE,
+    ['manual', 'plan'],
+    'manual',
+  );
+
+  const rawOrdered = readInputOpt(values, FARMING_OPT.BOND_ROTATION_CANDIDATES, 'servant_ids', '');
+  const servantIds: number[] = [];
+  const seen = new Set<number>();
+  if (rawOrdered.trim()) {
+    for (const tok of rawOrdered.split(/[\s,、;|]+/)) {
+      const n = Number(tok.trim());
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        servantIds.push(n);
+      }
+    }
+  } else {
+    for (const key of [
+      FARMING_OPT.BOND_ROTATION_CAND_1,
+      FARMING_OPT.BOND_ROTATION_CAND_2,
+      FARMING_OPT.BOND_ROTATION_CAND_3,
+    ]) {
+      const v = values[key];
+      if (v?.type === 'select' && v.caseName && v.caseName !== 'none') {
+        const idStr = v.caseName.split('|')[0]?.trim() ?? '';
+        const n = Number(idStr);
+        if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+          seen.add(n);
+          servantIds.push(n);
+        }
+      }
+    }
+    const extra = readInputOpt(values, FARMING_OPT.BOND_ROTATION_EXTRA, 'bond_rotation_extra', '');
+    for (const tok of extra.split(/[\s,、;|]+/)) {
+      const n = Number(tok.trim());
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        servantIds.push(n);
+      }
+    }
+  }
+
+  return {
+    replaceMax,
+    replaceLevels: Array.from(levelSet).sort((a, b) => a - b),
+    slots: Array.from(new Set(slots)).sort((a, b) => a - b),
+    source,
+    servantIds,
+  };
+}
+
+export function formatBondRotationTriggers(replaceMax: boolean, replaceLevels: number[]): string {
+  const parts: string[] = [];
+  if (replaceMax) parts.push('满绊');
+  if (replaceLevels.length > 0) {
+    parts.push(...replaceLevels.map((lv) => `指定 ${lv} 级`));
+  }
+  return parts.length > 0 ? parts.join(' / ') : '未选条件';
+}
+
+export function formatBondRotationSlots(slots: number[]): string {
+  if (slots.length === 0) return '未选号位';
+  return `${slots.join('、')} 号位`;
+}
+
+export function buildBondRotationConflicts(
+  state: FarmingViewState,
+  effective: {
+    active: boolean;
+    replaceMax: boolean;
+    replaceLevels: number[];
+    slots: number[];
+  },
+): string[] {
+  if (!effective.active) return [];
+  const notes: string[] = [];
+  const count = Number.parseInt(state.battleCount.trim(), 10);
+  if (Number.isFinite(count) && count === 1) {
+    notes.push('当前仅刷 1 场：命中羁绊条件时仍会保留结算截图，但无下一场不会执行换人。');
+  }
+  if (state.bondMaxStop) {
+    const stopSlots = state.bondMaxSlots
+      .map((s) => Number(s.replace(/^slot/, '')))
+      .filter((n) => Number.isInteger(n));
+    const nonRotateStops = stopSlots.filter((s) => !effective.slots.includes(s));
+    if (nonRotateStops.length > 0) {
+      notes.push(
+        `已开启「满羁绊停止」（含 ${nonRotateStops.join('、')} 号位）：若这些非换人号位先满绊，将整队停止且本轮不换人。`,
+      );
+    } else if (!effective.replaceMax) {
+      notes.push('已开启「满羁绊停止」但换人未勾「满绊」：满绊时会直接停止，不会触发换人。');
+    }
+  }
+  if (state.bondNineStop && effective.replaceLevels.includes(9)) {
+    notes.push(
+      '已同时开启「升至 9 级停止」与「指定 9 级换人」：非换人号位升 9 时将整队停止且不换人。',
+    );
+  }
+  if (state.bondFlame && effective.replaceMax) {
+    const flameNums = state.bondFlameSlots
+      .map((s) => Number(s.replace(/^slot/, '')))
+      .filter((n) => effective.slots.includes(n));
+    if (flameNums.length > 0) {
+      notes.push(
+        `${flameNums.join('、')} 号位同时开启「自动喂梦火」：满绊时按「喂梦火 → 换人 → 停止」优先开放上限，无法喂梦火时才换人。`,
+      );
+    }
+  }
+  return notes;
+}
+
 export interface FarmingViewState {
   useScheme: boolean;
   schemeSource: string;
@@ -487,6 +753,7 @@ export interface FarmingViewState {
   formationMode: FormationModeName;
   supportMode: SupportModeName;
   bondRotationMode: BondRotationModeName;
+  bondRotationCustom: CustomBondRotationState;
   bondMaxStop: boolean;
   bondMaxSlots: string[];
   bondNineStop: boolean;
@@ -516,6 +783,8 @@ export interface FarmingSubmissionPlan {
   effectiveReturnTargetText?: string;
   effectiveSupportText: string;
   effectiveBondRotationText: string;
+  effectiveBondRotationCandidates?: string[];
+  effectiveBondRotationConflicts?: string[];
   effectiveStrategyText: string;
   effectiveAppleText: string;
   effectiveTeapotText: string;
@@ -623,6 +892,7 @@ export function readFarmingState(task: SelectedTask | undefined): FarmingViewSta
       ['inherit', 'custom', 'off'],
       'inherit',
     ),
+    bondRotationCustom: readCustomBondRotationState(values),
     bondMaxStop: readSwitchOpt(values, FARMING_OPT.BOND_MAX_STOP, false),
     bondMaxSlots: readCheckboxOpt(values, FARMING_OPT.BOND_MAX_SLOTS, allSlots),
     bondNineStop: readSwitchOpt(values, FARMING_OPT.BOND_NINE_STOP, false),
@@ -830,6 +1100,18 @@ export function validateFarmingState(
   }
   if (state.bondFlame && state.bondFlameSlots.length === 0) {
     return '已开启「自动喂梦火」，请至少勾选 1 个喂梦火号位';
+  }
+  if (state.bondRotationMode === 'custom') {
+    const rot = state.bondRotationCustom;
+    if (!rot.replaceMax && rot.replaceLevels.length === 0) {
+      return '「羁绊换人（本任务设置）」尚未选择触发条件，请至少勾选「满绊」或任一指定等级（9–15 级）';
+    }
+    if (rot.slots.length === 0) {
+      return '「羁绊换人（本任务设置）」尚未选择参与号位，请至少勾选 4、5、6 号位之一';
+    }
+    if (rot.source === 'manual' && rot.servantIds.length === 0) {
+      return '「羁绊换人（本任务设置）」尚未选择候选从者，请先点击添加候选名单或改选「关闭」';
+    }
   }
   if (extra?.mode === 'finale' && extra.finaleState) {
     if (extra.finaleState.fullBoxSellEnabled) {
@@ -1054,22 +1336,55 @@ export function buildFarmingSubmissionPlan(params: {
     return state.useScheme ? '任务覆盖：首个助战' : '首个助战';
   })();
 
-  const effectiveBondRotationText = (() => {
-    if (state.bondRotationMode === 'off') return '任务覆盖：本次关闭换人';
-    if (state.bondRotationMode === 'custom') return '任务覆盖：自定义换人';
-    if (matchedScheme?.hasBondRotation) {
-      const triggers = matchedScheme.bondRotationTriggers
-        .map((t) => (t === 'nine' ? '羁绊9' : t === 'max' ? '满羁绊' : t))
-        .join(' / ');
-      const countNote =
-        matchedScheme.bondRotationCandidateCount && matchedScheme.bondRotationCandidateCount > 0
-          ? `，${matchedScheme.bondRotationCandidateCount} 名候选`
-          : '';
-      return `方案：${triggers || '已启用'}${countNote}`;
+  const schemeRot = parseSchemeBondRotation(matchedScheme);
+  const effectiveRotationInfo = (() => {
+    if (state.bondRotationMode === 'off') {
+      return {
+        text: '关闭（本次不换人）',
+        candidates: [] as string[],
+        conflicts: [] as string[],
+      };
     }
-    if (matchedScheme) return '方案：未启用换人';
-    return '按方案配置';
+    if (state.bondRotationMode === 'custom') {
+      const rot = state.bondRotationCustom;
+      const ids = rot.source === 'plan' ? (schemeRot?.servantIds ?? []) : rot.servantIds;
+      const trigText = formatBondRotationTriggers(rot.replaceMax, rot.replaceLevels);
+      const slotText = formatBondRotationSlots(rot.slots);
+      const names = ids.map((id, idx) => `#${idx + 1} ${getServantDisplayName(id)}`);
+      const conflicts = buildBondRotationConflicts(state, {
+        active: ids.length > 0,
+        replaceMax: rot.replaceMax,
+        replaceLevels: rot.replaceLevels,
+        slots: rot.slots,
+      });
+      return {
+        text: `本任务设置：${trigText} · ${slotText} · ${ids.length} 名候选`,
+        candidates: names,
+        conflicts,
+      };
+    }
+    if (schemeRot?.enabled) {
+      const trigText = formatBondRotationTriggers(schemeRot.replaceMax, schemeRot.replaceLevels);
+      const slotText = formatBondRotationSlots(schemeRot.slots);
+      const names = schemeRot.servantIds.map((id, idx) => `#${idx + 1} ${getServantDisplayName(id)}`);
+      const conflicts = buildBondRotationConflicts(state, {
+        active: true,
+        replaceMax: schemeRot.replaceMax,
+        replaceLevels: schemeRot.replaceLevels,
+        slots: schemeRot.slots,
+      });
+      return {
+        text: `沿用方案：${trigText} · ${slotText} · ${schemeRot.servantIds.length} 名候选`,
+        candidates: names,
+        conflicts,
+      };
+    }
+    if (matchedScheme) {
+      return { text: '沿用方案：方案未启用换人', candidates: [] as string[], conflicts: [] as string[] };
+    }
+    return { text: '沿用方案配置', candidates: [] as string[], conflicts: [] as string[] };
   })();
+  const effectiveBondRotationText = effectiveRotationInfo.text;
 
   const effectiveStrategyText = (() => {
     if (state.strategyMode === 'default') return '任务覆盖：内置默认补牌';
@@ -1093,7 +1408,7 @@ export function buildFarmingSubmissionPlan(params: {
     resourceName,
     globalOptionValues,
   );
-  const pipelineOverrideRaw = applyPersonalModePipelineGuards(rawOverride);
+  const pipelineOverrideRaw = applyPersonalModePipelineGuards(rawOverride, sanitizedTask);
   let pipelineOverride: unknown = [];
   try {
     pipelineOverride = JSON.parse(pipelineOverrideRaw);
@@ -1123,6 +1438,8 @@ export function buildFarmingSubmissionPlan(params: {
     effectiveReturnTargetText,
     effectiveSupportText,
     effectiveBondRotationText,
+    effectiveBondRotationCandidates: effectiveRotationInfo.candidates,
+    effectiveBondRotationConflicts: effectiveRotationInfo.conflicts,
     effectiveStrategyText,
     effectiveAppleText,
     effectiveTeapotText,

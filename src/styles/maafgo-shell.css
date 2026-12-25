@@ -602,7 +602,28 @@ html.dark [data-maafgo-shell='true'] {
   display: none;
 }
 
-/* 右栏含长下拉值（如「满破礼装缺失时」->「改查非满破礼装」）强制上下排布，避免截断成「改查非…」 */
+/* 右栏自动编队细项：开关行左右齐平，长下拉值上下排布避免截断 */
+.mg-aside-switch-row [data-option-key] > .flex {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.mg-aside-switch-row [data-option-key] > .flex > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.mg-aside-switch-row [data-option-key] > .flex > :last-child {
+  flex: none;
+  width: auto;
+  margin-top: 2px;
+}
+
 .mg-aside-options-stacked [data-option-key] > .flex {
   flex-direction: column;
   align-items: stretch;
@@ -624,29 +645,6 @@ html.dark [data-maafgo-shell='true'] {
   justify-content: space-between;
   white-space: normal;
   text-align: left;
-}
-
-.mg-aside-options-stacked [data-option-key] button[role='switch'] {
-  align-self: flex-start;
-}
-
-/* 开关行仍保持左右对齐，防止开关被长标签挤压 */
-.mg-aside-options-stacked [data-option-key]:has(button[role='switch']) > .flex {
-  flex-direction: row;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 10px;
-}
-
-.mg-aside-options-stacked [data-option-key]:has(button[role='switch']) > .flex > :first-child {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.mg-aside-options-stacked [data-option-key]:has(button[role='switch']) > .flex > :last-child {
-  width: auto;
-  flex: none;
 }
 
 @media (max-width: 1180px) {

@@ -585,7 +585,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           resourceName,
           useAppStore.getState().globalOptionValues,
         );
-        return isPersonalMode ? applyPersonalModePipelineGuards(raw) : raw;
+        return isPersonalMode ? applyPersonalModePipelineGuards(raw, selectedTask) : raw;
       };
 
       // 可选端到端验证拦截钩子（常规运行未定义，零开销、不影响真实任务提交流程）

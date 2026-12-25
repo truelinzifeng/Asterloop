@@ -1,14 +1,18 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ChevronRight,
+  FlaskConical,
   Flame,
   Gift,
   Play,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   StopCircle,
   TrendingUp,
+  UserRound,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import {
@@ -16,12 +20,22 @@ import {
   findFreeFpTask,
   FP_CE_OPT,
   FREE_FP_TASK_NAME,
+  loadBattleCatalog,
+  parseExpballServantCases,
   readInputOpt,
   readSelectOpt,
+  resolveGameDataRegion,
+  validateFeedTargetLevel,
+  type BattleDisplayCatalog,
 } from '@/services/maafgoFarmingService';
 import { taskStartService } from '@/services/taskStartService';
 import { OptionEditor } from '@/components/OptionEditor';
 import { FeaturePageShell } from './FeaturePageShell';
+import {
+  getServantClassDisplay,
+  ServantFace,
+  ServantPickerModal,
+} from './ServantPickerModal';
 
 export function FpCePage() {
   const instance = useAppStore((s) => s.getActiveInstance());
@@ -31,6 +45,40 @@ export function FpCePage() {
   const addTaskToInstance = useAppStore((s) => s.addTaskToInstance);
   const runningFeaturePage = useAppStore((s) => s.runningFeaturePage);
   const [showKeepTargets, setShowKeepTargets] = useState(false);
+  const [servantPickerOpen, setServantPickerOpen] = useState(false);
+  const [catalog, setCatalog] = useState<BattleDisplayCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  const region = resolveGameDataRegion(instance?.resourceName);
+
+  const fetchCatalog = useCallback(
+    async (force = false) => {
+      setCatalogLoading(true);
+      setCatalogError(null);
+      try {
+        const res = await loadBattleCatalog(region, force);
+        setCatalog(res);
+        if (!res || (!res.loaded && Object.keys(res.servants).length === 0)) {
+          setCatalogError('未能加载本地从者资料，请点击重试或检查运行目录资源。');
+        }
+      } catch (err) {
+        setCatalogError(err instanceof Error ? err.message : '加载从者资料失败，请重试。');
+      } finally {
+        setCatalogLoading(false);
+      }
+    },
+    [region],
+  );
+
+  useEffect(() => {
+    void fetchCatalog(false);
+  }, [fetchCatalog]);
+
+  const expballServantMeta = useMemo(
+    () => parseExpballServantCases(projectInterface),
+    [projectInterface],
+  );
 
   const ceTask = findFpCeTask(instance);
   const freeFpTask = findFreeFpTask(instance);
@@ -93,6 +141,40 @@ export function FpCePage() {
 
   const autoFeedOn =
     readSelectOpt(values, FP_CE_OPT.AUTO_FEED, ['off', 'on'] as const, 'off') === 'on';
+  const feedServantOpt = values[FP_CE_OPT.FEED_SERVANT];
+  const feedServantCase = feedServantOpt?.type === 'select' ? feedServantOpt.caseName : 'none';
+  const feedServantId =
+    feedServantCase && feedServantCase !== 'none' && /^[1-9][0-9]*$/.test(feedServantCase)
+      ? Number(feedServantCase)
+      : null;
+  const feedServantInfo = useMemo(() => {
+    if (!feedServantId) return null;
+    const catItem = catalog?.servants[String(feedServantId)];
+    const fallbackItem = expballServantMeta.fallbackEntries.find((e) => e.id === feedServantId);
+    if (!catItem && !fallbackItem) {
+      return { id: feedServantId, name: `从者 ${feedServantId}`, className: undefined, rarity: undefined };
+    }
+    return {
+      id: feedServantId,
+      name: catItem?.name || fallbackItem?.name || `从者 ${feedServantId}`,
+      className: catItem?.className ?? fallbackItem?.className,
+      rarity: catItem?.rarity ?? fallbackItem?.rarity,
+    };
+  }, [feedServantId, catalog, expballServantMeta]);
+
+  const feedTargetLevel = readInputOpt(values, FP_CE_OPT.FEED_TARGET_LEVEL, 'target_level', '120');
+  const feedLevelCheck = validateFeedTargetLevel(feedTargetLevel);
+  const feedServantValid =
+    feedServantId !== null &&
+    (expballServantMeta.allowedIds.size === 0 || expballServantMeta.allowedIds.has(feedServantId));
+  const feedBlockingError = autoFeedOn
+    ? !feedServantValid
+      ? '已开启「自动喂从者」，请先点击选择目标从者（未选定目标前禁止启动，避免误喂其他从者）。'
+      : !feedLevelCheck.valid
+        ? feedLevelCheck.error || '目标等级无效（需为 1–120 的整数）'
+        : null
+    : null;
+
   const qpFullMode = readSelectOpt(values, FP_CE_OPT.QP_FULL, ['stop', 'continue'] as const, 'stop');
   const maxCycles = readInputOpt(values, FP_CE_OPT.MAX_CYCLES, 'max_cycles', '200');
 
@@ -143,7 +225,8 @@ export function FpCePage() {
     syncTaskEnabled({ [field]: next });
   };
 
-  const canStartCe = activeWorkflows.length > 0 && !has100KeepConflict && !isRunning;
+  const canStartCe =
+    activeWorkflows.length > 0 && !has100KeepConflict && !feedBlockingError && !isRunning;
 
   const handleStartCe = () => {
     if (isRunning) {
@@ -151,10 +234,31 @@ export function FpCePage() {
       return;
     }
     if (!canStartCe) return;
+    setSelect(FP_CE_OPT.RUN_MODE, 'normal');
     if (!ceTask.enabled) toggleTaskEnabled(instance.id, ceTask.id);
     const freshInst = useAppStore.getState().getActiveInstance();
     if (!freshInst) return;
     void taskStartService.start(freshInst, { singleTaskId: ceTask.id });
+  };
+
+  const handleTestFeedServant = () => {
+    if (isRunning || !feedServantValid || !feedServantId) return;
+    if (!ceTask.enabled) toggleTaskEnabled(instance.id, ceTask.id);
+    const freshInst = useAppStore.getState().getActiveInstance();
+    if (!freshInst) return;
+    void taskStartService.start(freshInst, {
+      singleTaskId: ceTask.id,
+      taskOptionOverrides: {
+        [ceTask.id]: {
+          [FP_CE_OPT.RUN_MODE]: { type: 'select', caseName: 'test_servant' },
+          [FP_CE_OPT.FEED_SERVANT]: { type: 'select', caseName: String(feedServantId) },
+          [FP_CE_OPT.FEED_TARGET_LEVEL]: {
+            type: 'input',
+            values: { target_level: feedLevelCheck.valid ? String(feedLevelCheck.value) : '120' },
+          },
+        },
+      },
+    });
   };
 
   const handleRunFreeFpOnce = () => {
@@ -633,20 +737,131 @@ export function FpCePage() {
         </div>
       )}
 
-      {autoFeedOn && projectInterface?.option && (
-        <div className="mg-setting-group">
+      {autoFeedOn && (
+        <div className="mg-setting-group" data-testid="fpce-feed-settings">
           <div className="mg-section-title">从者升级目标</div>
-          <div className="space-y-2">
-            {['搓丸子-升级从者', '搓丸子-目标等级'].map((optKey) =>
-              projectInterface.option?.[optKey] ? (
-                <OptionEditor
-                  key={optKey}
-                  instanceId={instance.id}
-                  taskId={ceTask.id}
-                  optionKey={optKey}
+          <div className="space-y-2.5">
+            {/* 点击打开选人弹窗 */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="mg-setting-label">目标从者</span>
+                {catalogError && (
+                  <button
+                    type="button"
+                    data-testid="fpce-feed-catalog-retry"
+                    disabled={catalogLoading}
+                    onClick={() => void fetchCatalog(true)}
+                    className="text-[12px] text-accent hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${catalogLoading ? 'animate-spin' : ''}`} />
+                    <span>重试加载资料</span>
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="fpce-feed-servant-btn"
+                disabled={isRunning}
+                onClick={() => setServantPickerOpen(true)}
+                className="w-full flex items-center gap-2.5 p-2 rounded-lg border border-border bg-bg-secondary/50 hover:bg-bg-hover/70 transition-colors text-left cursor-pointer disabled:opacity-50"
+              >
+                {feedServantInfo ? (
+                  <>
+                    <ServantFace
+                      id={feedServantInfo.id}
+                      name={feedServantInfo.name}
+                      region={region}
+                      size={40}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-[13.5px] font-semibold text-text-primary truncate"
+                        data-testid="fpce-feed-servant-name"
+                      >
+                        {feedServantInfo.name}
+                      </div>
+                      <div
+                        className="text-[11.5px] text-text-muted truncate"
+                        data-testid="fpce-feed-servant-meta"
+                      >
+                        {feedServantInfo.rarity !== undefined ? `${feedServantInfo.rarity}★ · ` : ''}
+                        {getServantClassDisplay(feedServantInfo.className)} · ID {feedServantInfo.id}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-10 h-10 rounded-md bg-bg-tertiary border border-dashed border-border flex items-center justify-center text-text-muted shrink-0">
+                      <UserRound className="w-5 h-5 opacity-60" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-medium text-text-secondary">
+                        点击选择升级从者
+                      </div>
+                      <div className="text-[11.5px] text-text-muted">
+                        支持搜索名称、筛选职阶与星级
+                      </div>
+                    </div>
+                  </>
+                )}
+                <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
+              </button>
+            </div>
+
+            {/* 目标等级直接输入 */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="fpce-feed-target-level" className="mg-setting-label">
+                  目标等级（1–120）
+                </label>
+                <input
+                  id="fpce-feed-target-level"
+                  data-testid="fpce-feed-target-level"
+                  type="text"
+                  inputMode="numeric"
+                  value={feedTargetLevel}
                   disabled={isRunning}
+                  onChange={(e) =>
+                    setInput(FP_CE_OPT.FEED_TARGET_LEVEL, 'target_level', e.target.value)
+                  }
+                  placeholder="120"
+                  className={`mg-input h-8 w-24 text-center tabular-nums ${
+                    !feedLevelCheck.valid ? 'border-error focus:border-error' : ''
+                  }`}
                 />
-              ) : null,
+              </div>
+              {!feedLevelCheck.valid && (
+                <div className="text-[12px] text-error" data-testid="fpce-feed-level-error">
+                  {feedLevelCheck.error}
+                </div>
+              )}
+            </div>
+
+            {/* 仅测试从者选择（不抽取、不贩卖、不消耗素材） */}
+            <div className="pt-1 flex items-center justify-between gap-2">
+              <span className="text-[11.5px] text-text-muted">
+                先测定位，不喂卡不消耗素材
+              </span>
+              <button
+                type="button"
+                data-testid="fpce-test-servant-btn"
+                disabled={isRunning || !feedServantValid}
+                onClick={handleTestFeedServant}
+                className="mg-btn mg-btn--sm shrink-0"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>仅测试从者选择</span>
+              </button>
+            </div>
+
+            {feedBlockingError && (
+              <div
+                className="flex items-start gap-2 p-2 rounded-lg border border-error/40 bg-error/10 text-error text-[12px]"
+                data-testid="fpce-feed-blocking-error"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{feedBlockingError}</span>
+              </div>
             )}
           </div>
         </div>
@@ -735,13 +950,37 @@ export function FpCePage() {
   );
 
   return (
-    <FeaturePageShell
-      testId="page-fp-ce"
-      title="友情与搓丸子"
-      main={mainContent}
-      rightSettings={rightSettings}
-      rightSettingsTitle="参数与限制"
-      footer={footer}
-    />
+    <>
+      <FeaturePageShell
+        testId="page-fp-ce"
+        title="友情与搓丸子"
+        main={mainContent}
+        rightSettings={rightSettings}
+        rightSettingsTitle="参数与限制"
+        footer={footer}
+      />
+      <ServantPickerModal
+        open={servantPickerOpen}
+        mode="single"
+        title="选择自动喂从者目标"
+        subtitle="单选确认后将写入「搓丸子-升级从者」，支持按名称、图鉴号、ID、职阶和星级查找"
+        catalog={catalog}
+        catalogLoading={catalogLoading}
+        catalogError={catalogError}
+        onRetryCatalog={() => void fetchCatalog(true)}
+        region={region}
+        allowedIds={expballServantMeta.allowedIds.size > 0 ? expballServantMeta.allowedIds : null}
+        fallbackEntries={expballServantMeta.fallbackEntries}
+        initialSelectedIds={feedServantId ? [feedServantId] : []}
+        allowClear
+        confirmLabel="确认选择"
+        onCancel={() => setServantPickerOpen(false)}
+        onConfirm={(ids) => {
+          const picked = ids[0];
+          setSelect(FP_CE_OPT.FEED_SERVANT, picked ? String(picked) : 'none');
+          setServantPickerOpen(false);
+        }}
+      />
+    </>
   );
 }

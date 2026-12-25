@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Portable package version label (e.g. v1.0.0-rc.1)"
+        description: "Portable package version label (e.g. v1.1.0-rc.1)"
         required: false
-        default: "v1.0.0-rc.1"
+        default: "v1.1.0-rc.1"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
             $tag = "${{ github.event.inputs.release_version }}"
           } else {
-            $tag = "v1.0.0-rc.1"
+            $tag = "v1.1.0-rc.1"
           }
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Resolved Asterloop release label: $tag"
@@ -133,8 +133,23 @@ jobs:
             }
           }
 
-          # Install freshly compiled Asterloop.exe & documentation
+          # Install freshly compiled Asterloop.exe, local agent patches & documentation
           Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/Asterloop.exe" -Destination $outDir -Force
+          if (Test-Path "agent-patches") {
+            Write-Host "Applying local Asterloop agent-patches overlay..."
+            Copy-Item -Path "agent-patches/*" -Destination $outDir -Recurse -Force
+            $pyExe = Join-Path $outDir "python\python.exe"
+            if (Test-Path $pyExe) {
+              $patchedPy = Get-ChildItem -Path "agent-patches" -Recurse -Filter "*.py"
+              foreach ($f in $patchedPy) {
+                $rel = $f.FullName.Substring((Resolve-Path "agent-patches").Path.Length + 1)
+                $targetPy = Join-Path $outDir $rel
+                Write-Host "Syntax-checking patched agent file: $rel"
+                & $pyExe -m py_compile $targetPy
+                if ($LASTEXITCODE -ne 0) { throw "py_compile failed for $rel" }
+              }
+            }
+          }
           Copy-Item "LICENSE" -Destination $outDir -Force
           Copy-Item "NOTICE.md" -Destination $outDir -Force
           Copy-Item "README.md" -Destination $outDir -Force

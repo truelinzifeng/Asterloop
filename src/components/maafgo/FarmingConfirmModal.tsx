@@ -783,17 +783,37 @@ export function FarmingConfirmModal({
                 type="button"
                 data-testid="confirm-row-bond"
                 onClick={() => handleRuleRowClick('bond')}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-bg-hover transition-colors cursor-pointer"
+                className="w-full px-3.5 py-2.5 text-left hover:bg-bg-hover transition-colors cursor-pointer space-y-1.5"
               >
-                <span className="text-[13.5px] font-medium text-text-secondary shrink-0">
-                  羁绊换人
-                </span>
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[13.5px] text-text-primary truncate">
-                    {plan.effectiveBondRotationText}
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[13.5px] font-medium text-text-secondary shrink-0">
+                    羁绊换人
                   </span>
-                  <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
-                </span>
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[13.5px] text-text-primary truncate">
+                      {plan.effectiveBondRotationText}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
+                  </span>
+                </div>
+                {plan.effectiveBondRotationCandidates &&
+                  plan.effectiveBondRotationCandidates.length > 0 && (
+                    <div
+                      className="text-[12px] text-text-muted leading-snug"
+                      data-testid="confirm-bond-candidates"
+                    >
+                      替补顺序：{plan.effectiveBondRotationCandidates.join(' → ')}
+                    </div>
+                  )}
+                {plan.effectiveBondRotationConflicts &&
+                  plan.effectiveBondRotationConflicts.length > 0 && (
+                    <div
+                      className="text-[11.5px] text-warning leading-snug"
+                      data-testid="confirm-bond-conflicts"
+                    >
+                      {plan.effectiveBondRotationConflicts.join(' ')}
+                    </div>
+                  )}
               </button>
 
               <button

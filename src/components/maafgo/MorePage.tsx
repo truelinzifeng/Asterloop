@@ -48,7 +48,10 @@ function buildConciseParamSummary(
       const caseName =
         val?.type === 'select' ? val.caseName : (optDef.default_case ?? optDef.cases[0]?.name);
       const item = optDef.cases.find((c) => c.name === caseName) ?? optDef.cases[0];
-      const text = item ? resolveI18nText(item.label, langKey) || item.name : '';
+      let text = item ? resolveI18nText(item.label, langKey) || item.name : '';
+      if (targetName === '终章' && text) {
+        text = text.replace(/贩卖狗粮/g, '出售种火').replace(/狗粮/g, '种火');
+      }
       if (text) parts.push(text);
     } else if (optDef.type === 'switch') {
       const on = val?.type === 'switch' ? val.value : false;

@@ -206,13 +206,83 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
+export const BOND_ROTATION_LEVELS_OPT_KEY = '换人指定等级';
+export const BOND_ROTATION_CANDIDATES_OPT_KEY = '换人候选名单';
+
+function parseBondLevelsFromTask(task?: SelectedTask): number[] {
+  const vals = task?.optionValues ?? {};
+  const out = new Set<number>();
+  const trigVal = vals['换人触发条件'];
+  if (trigVal?.type === 'checkbox' && trigVal.caseNames.includes('nine')) {
+    out.add(9);
+  }
+  const lvlVal = vals[BOND_ROTATION_LEVELS_OPT_KEY];
+  if (lvlVal?.type === 'input') {
+    const raw = String(lvlVal.values.bond_rotation_levels ?? '');
+    for (const tok of raw.split(/[\s,、;|]+/)) {
+      const n = Number(tok.trim());
+      if (Number.isInteger(n) && n >= 9 && n <= 15) {
+        out.add(n);
+      }
+    }
+  }
+  return Array.from(out).sort((a, b) => a - b);
+}
+
+function parseOrderedCandidateIdsFromTask(task?: SelectedTask): number[] {
+  const vals = task?.optionValues ?? {};
+  const listVal = vals[BOND_ROTATION_CANDIDATES_OPT_KEY];
+  if (listVal?.type === 'input') {
+    const raw = String(listVal.values.servant_ids ?? '');
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const tok of raw.split(/[\s,、;|]+/)) {
+      const n = Number(tok.trim());
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+    return out;
+  }
+  const fallback: number[] = [];
+  const seen = new Set<number>();
+  for (const key of ['换人候选1', '换人候选2', '换人候选3']) {
+    const v = vals[key];
+    if (v?.type === 'select' && v.caseName && v.caseName !== 'none') {
+      const firstToken = v.caseName.split('|')[0]?.trim() ?? '';
+      const n = Number(firstToken);
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        fallback.push(n);
+      }
+    }
+  }
+  const extraVal = vals['换人追加名单'];
+  if (extraVal?.type === 'input') {
+    const raw = String(extraVal.values.bond_rotation_extra ?? extraVal.values.extra ?? '');
+    for (const tok of raw.split(/[\s,、;|]+/)) {
+      const n = Number(tok.trim());
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        fallback.push(n);
+      }
+    }
+  }
+  return fallback;
+}
+
 /**
  * 对最终出站 pipeline_override JSON 追加个人模式硬保护：
  * - 物理禁用 圣晶石吃体力节点 与 苹果接续节点；
  * - 物理禁用 助战刷新超时兜底（fallback_after_refresh = false & 进本-助战兜底跳过编队.enabled = false）；
+ * - 注入自定义羁绊换人的指定等级（9~15）与完整有序候选名单（支持超过 3 人）；
  * - 确保未命中条件时不会降级选首个/随机。
  */
-export function applyPersonalModePipelineGuards(pipelineOverrideRaw: string): string {
+export function applyPersonalModePipelineGuards(
+  pipelineOverrideRaw: string,
+  task?: SelectedTask,
+): string {
   let parsed: unknown;
   try {
     parsed = pipelineOverrideRaw ? JSON.parse(pipelineOverrideRaw) : {};
@@ -235,6 +305,42 @@ export function applyPersonalModePipelineGuards(pipelineOverrideRaw: string): st
       },
     },
   };
+
+  // 若任务使用「本任务设置」羁绊换人，注入精确的触发条件、指定等级（9~15）、后排号位与完整有序候选名单
+  const rotModeVal = task?.optionValues?.['满羁绊自动换人'];
+  if (rotModeVal?.type === 'select' && rotModeVal.caseName === 'custom' && task) {
+    const vals = task.optionValues ?? {};
+    const trigVal = vals['换人触发条件'];
+    const replaceMax = trigVal?.type === 'checkbox' && trigVal.caseNames.includes('max');
+    const levels = parseBondLevelsFromTask(task);
+    const slotVal = vals['参与换人号位'];
+    const selectedSlotNames =
+      slotVal?.type === 'checkbox' ? new Set(slotVal.caseNames) : new Set(['slot4', 'slot5', 'slot6']);
+    const sourceVal = vals['换人候选来源'];
+    const source = sourceVal?.type === 'select' && sourceVal.caseName === 'plan' ? 'plan' : 'manual';
+    const orderedIds = parseOrderedCandidateIdsFromTask(task);
+
+    const rotAttach: Record<string, unknown> = {
+      bond_rotation_mode: 'custom',
+      bond_rotation_source: source,
+      bond_rotation_max: replaceMax,
+      bond_rotation_nine: levels.includes(9),
+      bond_rotation_levels: levels,
+      bond_rotation_slot_1: selectedSlotNames.has('slot1'),
+      bond_rotation_slot_2: selectedSlotNames.has('slot2'),
+      bond_rotation_slot_3: selectedSlotNames.has('slot3'),
+      bond_rotation_slot_4: selectedSlotNames.has('slot4'),
+      bond_rotation_slot_5: selectedSlotNames.has('slot5'),
+      bond_rotation_slot_6: selectedSlotNames.has('slot6'),
+    };
+    if (source === 'manual') {
+      rotAttach.bond_rotation_candidate_1 = orderedIds[0] ? String(orderedIds[0]) : '';
+      rotAttach.bond_rotation_candidate_2 = orderedIds[1] ? String(orderedIds[1]) : '';
+      rotAttach.bond_rotation_candidate_3 = orderedIds[2] ? String(orderedIds[2]) : '';
+      rotAttach.bond_rotation_extra = orderedIds.slice(3).map(String).join(',');
+    }
+    guardPatch['原生自动战斗_多次入口'] = { attach: rotAttach };
+  }
 
   if (Array.isArray(parsed)) {
     return JSON.stringify([...parsed, guardPatch]);
@@ -419,6 +525,37 @@ export function validatePersonalModeTaskSafety(
           safe: false,
           reason: '已选择从主界面/地图启动柱子战，但尚未设置目标地图地点，已阻止启动。',
         };
+      }
+    }
+  }
+
+  // 4. 搓丸子自动喂从者 / 从者选择测试安全校验：目标从者与等级非法时明确阻断，绝不误喂其他从者
+  if (task.taskName === '搓丸子') {
+    const expAttach = isPlainObject(mergedNodes['执行搓丸子']?.attach)
+      ? (mergedNodes['执行搓丸子'].attach as Record<string, unknown>)
+      : {};
+    const expMode = String(expAttach.mode ?? 'normal');
+    const levelupOn = expAttach.levelup === true;
+    if (levelupOn || expMode === 'test_servant') {
+      const svtId = String(expAttach.level_servant_id ?? '').trim();
+      if (!svtId || svtId === 'none' || !/^[1-9][0-9]*$/.test(svtId)) {
+        return {
+          safe: false,
+          reason:
+            expMode === 'test_servant'
+              ? '请先选择要测试定位的从者，再执行「仅测试从者选择」。'
+              : '已开启「自动喂从者」，但尚未选择有效目标从者；已阻止启动，不会改喂其他从者。',
+        };
+      }
+      if (levelupOn) {
+        const rawLv = expAttach.target_level;
+        const lvNum = typeof rawLv === 'number' ? rawLv : Number(String(rawLv ?? '').trim());
+        if (!Number.isInteger(lvNum) || lvNum < 1 || lvNum > 120) {
+          return {
+            safe: false,
+            reason: '「自动喂从者」的目标等级无效，请输入 1 到 120 之间的整数后再启动。',
+          };
+        }
       }
     }
   }

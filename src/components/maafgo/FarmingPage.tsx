@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Edit3,
   Flame,
   FolderOpen,
@@ -13,10 +14,13 @@ import {
   SlidersHorizontal,
   StopCircle,
   Swords,
+  Users,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import {
+  BOND_ROTATION_LEVEL_OPTIONS,
+  buildBondRotationConflicts,
   ensureBackgroundGameDataRefresh,
   FARMING_OPT,
   FINALE_KNOWN_POINTS,
@@ -25,15 +29,20 @@ import {
   FINALE_TASK_NAME,
   findActiveFarmingTask,
   findFinaleTask,
+  formatBondRotationSlots,
+  formatBondRotationTriggers,
   formatSchemeMeta,
+  getServantDisplayName,
   listBattleSchemes,
   loadBattleCatalog,
+  parseSchemeBondRotation,
   readFarmingState,
   readFinaleInventoryState,
   resolveGameDataRegion,
   supportsFinaleFullBoxRecovery,
   validateFarmingState,
   type AppleCaseName,
+  type BattleDisplayCatalog,
   type BattleSchemeSummary,
   type BondRotationModeName,
   type FarmingRunMode,
@@ -54,6 +63,7 @@ import {
   TeamPreviewStrip,
   TeapotToggle,
 } from './MaafgoFarmingControls';
+import { ServantFace, ServantPickerModal } from './ServantPickerModal';
 import { toast } from 'sonner';
 
 const SLOT_OPTIONS = [
@@ -107,6 +117,10 @@ export function FarmingPage() {
     returnToConfirm?: boolean;
   } | null>(null);
   const [showManualSourceInput, setShowManualSourceInput] = useState(false);
+  const [bondPickerOpen, setBondPickerOpen] = useState(false);
+  const [catalog, setCatalog] = useState<BattleDisplayCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const schemeListRef = useRef<HTMLDivElement | null>(null);
 
@@ -166,11 +180,30 @@ export function FarmingPage() {
     '';
   const editorRegion = resolveGameDataRegion(currentResourceName);
 
+  const fetchCatalog = useCallback(
+    async (force = false) => {
+      setCatalogLoading(true);
+      setCatalogError(null);
+      try {
+        const res = await loadBattleCatalog(editorRegion, force);
+        setCatalog(res);
+        if (!res || (!res.loaded && Object.keys(res.servants).length === 0)) {
+          setCatalogError('未能加载本地从者资料，请点击重试或检查运行目录资源。');
+        }
+      } catch (err) {
+        setCatalogError(err instanceof Error ? err.message : '加载从者资料失败，请重试。');
+      } finally {
+        setCatalogLoading(false);
+      }
+    },
+    [editorRegion],
+  );
+
   useEffect(() => {
     void loadSchemes();
-    void loadBattleCatalog(editorRegion);
+    void fetchCatalog(false);
     ensureBackgroundGameDataRefresh(editorRegion);
-  }, [loadSchemes, editorRegion]);
+  }, [loadSchemes, fetchCatalog, editorRegion]);
 
   // 仅在存在重名方案时突出显示文件名以区分
   const duplicateNames = useMemo(() => {
@@ -229,7 +262,9 @@ export function FarmingPage() {
   }
 
   const ensureFarmingEnabled = () => {
-    if (!farmingTask.enabled) {
+    const liveInst = useAppStore.getState().getActiveInstance();
+    const liveTask = liveInst?.selectedTasks.find((t) => t.id === farmingTask.id);
+    if (liveTask && !liveTask.enabled) {
       toggleTaskEnabled(instance.id, farmingTask.id);
     }
   };
@@ -731,6 +766,386 @@ export function FarmingPage() {
     </div>
   );
 
+  const schemeBondRot = parseSchemeBondRotation(matchedScheme);
+  const customBondRot = state.bondRotationCustom;
+
+  const writeBondRotationTriggers = (nextMax: boolean, nextLevels: number[]) => {
+    const sortedLevels = Array.from(
+      new Set(nextLevels.filter((n) => Number.isInteger(n) && n >= 9 && n <= 15)),
+    ).sort((a, b) => a - b);
+    const caseNames: string[] = [];
+    if (nextMax) caseNames.push('max');
+    if (sortedLevels.includes(9)) caseNames.push('nine');
+    setCheckbox(FARMING_OPT.BOND_ROTATION_TRIGGERS, caseNames);
+    setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', sortedLevels.join(','));
+  };
+
+  const writeBondRotationSlots = (nextSlots: number[]) => {
+    const clean = Array.from(
+      new Set(nextSlots.filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)),
+    ).sort((a, b) => a - b);
+    setCheckbox(
+      FARMING_OPT.BOND_ROTATION_SLOTS,
+      clean.map((n) => `slot${n}`),
+    );
+  };
+
+  const writeBondRotationCandidates = (ids: number[]) => {
+    const clean = Array.from(new Set(ids.filter((n) => Number.isInteger(n) && n > 0)));
+    setSelect(FARMING_OPT.BOND_ROTATION_SOURCE, 'manual');
+    setInput(FARMING_OPT.BOND_ROTATION_CANDIDATES, 'servant_ids', clean.join(','));
+    setInput(FARMING_OPT.BOND_ROTATION_EXTRA, 'bond_rotation_extra', clean.slice(3).join(','));
+    setSelect(FARMING_OPT.BOND_ROTATION_CAND_1, 'none');
+    setSelect(FARMING_OPT.BOND_ROTATION_CAND_2, 'none');
+    setSelect(FARMING_OPT.BOND_ROTATION_CAND_3, 'none');
+  };
+
+  const handleSelectBondRotationMode = (nextMode: BondRotationModeName) => {
+    setSelect(FARMING_OPT.BOND_ROTATION, nextMode);
+    if (nextMode === 'custom') {
+      if (customBondRot.slots.length === 0) {
+        writeBondRotationSlots([4, 5, 6]);
+      }
+      if (!customBondRot.replaceMax && customBondRot.replaceLevels.length === 0) {
+        writeBondRotationTriggers(false, [10]);
+      }
+    }
+  };
+
+  const handleCopySchemeBondRotToCustom = () => {
+    setSelect(FARMING_OPT.BOND_ROTATION, 'custom');
+    if (schemeBondRot) {
+      const backlineOnly = schemeBondRot.slots.filter((s) => s >= 4 && s <= 6);
+      writeBondRotationSlots(backlineOnly.length > 0 ? backlineOnly : [4, 5, 6]);
+      const hasAnyTrigger = schemeBondRot.replaceMax || schemeBondRot.replaceLevels.length > 0;
+      writeBondRotationTriggers(
+        schemeBondRot.replaceMax,
+        hasAnyTrigger ? schemeBondRot.replaceLevels : [10],
+      );
+      writeBondRotationCandidates(schemeBondRot.servantIds);
+      toast.success('已复制方案换人名单到「本任务设置」（不修改原编队文件）');
+    } else {
+      writeBondRotationSlots([4, 5, 6]);
+      writeBondRotationTriggers(false, [10]);
+    }
+  };
+
+  const openMatchedSchemeInEditor = (scheme: BattleSchemeSummary) => {
+    const label = duplicateNames.has(scheme.displayName)
+      ? `${scheme.displayName} (${scheme.filename})`
+      : scheme.displayName;
+    setEditingTarget({ filename: scheme.filename, displayName: label, tab: 'team' });
+  };
+
+  const bondRotationConflicts = buildBondRotationConflicts(state, {
+    active:
+      (state.bondRotationMode === 'custom' && customBondRot.servantIds.length > 0) ||
+      (state.bondRotationMode === 'inherit' && Boolean(schemeBondRot?.enabled)),
+    replaceMax:
+      state.bondRotationMode === 'custom'
+        ? customBondRot.replaceMax
+        : Boolean(schemeBondRot?.replaceMax),
+    replaceLevels:
+      state.bondRotationMode === 'custom'
+        ? customBondRot.replaceLevels
+        : (schemeBondRot?.replaceLevels ?? []),
+    slots:
+      state.bondRotationMode === 'custom'
+        ? customBondRot.slots
+        : (schemeBondRot?.slots ?? [4, 5, 6]),
+  });
+
+  const bondRotationSection = (
+    <div className="mg-setting-group" data-testid="farming-bond-rotation-section">
+      <div className="mg-section-title">羁绊换人</div>
+      <div className="space-y-2.5">
+        <div
+          className="mg-seg mg-seg--full mg-seg--cols-3"
+          role="radiogroup"
+          aria-label="羁绊换人模式"
+        >
+          <button
+            type="button"
+            data-testid="bond-rot-mode-off"
+            data-active={state.bondRotationMode === 'off'}
+            disabled={isRunning}
+            onClick={() => handleSelectBondRotationMode('off')}
+            className="mg-seg__item"
+          >
+            关闭
+          </button>
+          <button
+            type="button"
+            data-testid="bond-rot-mode-inherit"
+            data-active={state.bondRotationMode === 'inherit'}
+            disabled={isRunning}
+            onClick={() => handleSelectBondRotationMode('inherit')}
+            className="mg-seg__item"
+          >
+            沿用方案
+          </button>
+          <button
+            type="button"
+            data-testid="bond-rot-mode-custom"
+            data-active={state.bondRotationMode === 'custom'}
+            disabled={isRunning}
+            onClick={() => handleSelectBondRotationMode('custom')}
+            className="mg-seg__item"
+          >
+            本任务设置
+          </button>
+        </div>
+
+        {state.bondRotationMode === 'off' && (
+          <div className="text-[12px] text-text-muted">本次周回不执行羁绊自动换人。</div>
+        )}
+
+        {state.bondRotationMode === 'inherit' && (
+          <div
+            className="rounded-lg border border-border bg-bg-secondary/45 p-2.5 space-y-2"
+            data-testid="bond-rot-inherit-card"
+          >
+            {schemeBondRot?.enabled ? (
+              <>
+                <div className="text-[12px] text-text-secondary space-y-0.5">
+                  <div>
+                    条件：
+                    <strong className="text-text-primary">
+                      {formatBondRotationTriggers(
+                        schemeBondRot.replaceMax,
+                        schemeBondRot.replaceLevels,
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    号位：
+                    <strong className="text-text-primary">
+                      {formatBondRotationSlots(schemeBondRot.slots)}
+                    </strong>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {schemeBondRot.servantIds.slice(0, 6).map((sid, idx) => (
+                    <span
+                      key={sid}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-primary border border-border text-[11.5px]"
+                      title={`#${idx + 1} ${getServantDisplayName(sid)}`}
+                    >
+                      <span className="text-accent font-semibold">#{idx + 1}</span>
+                      <ServantFace
+                        id={sid}
+                        name={getServantDisplayName(sid)}
+                        region={editorRegion}
+                        size={18}
+                      />
+                      <span className="max-w-[72px] truncate text-text-primary">
+                        {getServantDisplayName(sid)}
+                      </span>
+                    </span>
+                  ))}
+                  {schemeBondRot.servantIds.length > 6 && (
+                    <span className="text-[11.5px] text-text-muted">
+                      等共 {schemeBondRot.servantIds.length} 名
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="text-[12px] text-text-muted">
+                {matchedScheme
+                  ? '当前编队方案未配置换人候选。'
+                  : '未选择本地方案，或直接用游戏当前队伍。'}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+              {matchedScheme && (
+                <button
+                  type="button"
+                  data-testid="bond-rot-edit-scheme"
+                  disabled={isRunning}
+                  onClick={() => openMatchedSchemeInEditor(matchedScheme)}
+                  className="mg-btn mg-btn--sm flex-1"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>编辑方案</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="bond-rot-copy-to-custom"
+                disabled={isRunning}
+                onClick={handleCopySchemeBondRotToCustom}
+                className="mg-btn mg-btn--sm flex-1"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>转为本任务修改</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {state.bondRotationMode === 'custom' && (
+          <div className="space-y-2.5" data-testid="bond-rot-custom-panel">
+            <div className="space-y-1.5">
+              <div className="text-[12px] text-text-secondary">
+                触发条件（可多选；命中结算页自动留图）
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  data-testid="bond-rot-trigger-max"
+                  data-active={customBondRot.replaceMax}
+                  disabled={isRunning}
+                  onClick={() =>
+                    writeBondRotationTriggers(
+                      !customBondRot.replaceMax,
+                      customBondRot.replaceLevels,
+                    )
+                  }
+                  className="mg-slot-chip"
+                >
+                  满绊
+                </button>
+                {BOND_ROTATION_LEVEL_OPTIONS.map((lv) => {
+                  const active = customBondRot.replaceLevels.includes(lv);
+                  return (
+                    <button
+                      key={lv}
+                      type="button"
+                      data-testid={`bond-rot-level-${lv}`}
+                      data-active={active}
+                      disabled={isRunning}
+                      onClick={() => {
+                        const next = active
+                          ? customBondRot.replaceLevels.filter((x) => x !== lv)
+                          : [...customBondRot.replaceLevels, lv];
+                        writeBondRotationTriggers(customBondRot.replaceMax, next);
+                      }}
+                      className="mg-slot-chip"
+                    >
+                      {lv}级
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="text-[11px] text-text-muted leading-snug">
+                升至 10/11 命中「10级」，单选「满绊」不命中；已在该等级且无新升级不重复触发。
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[12px] text-text-secondary">
+                后排参与号位（自动保护前排与助战）
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[4, 5, 6].map((slotNum) => {
+                  const active = customBondRot.slots.includes(slotNum);
+                  return (
+                    <button
+                      key={slotNum}
+                      type="button"
+                      data-testid={`bond-rot-slot-${slotNum}`}
+                      data-active={active}
+                      disabled={isRunning}
+                      onClick={() => {
+                        const next = active
+                          ? customBondRot.slots.filter((x) => x !== slotNum)
+                          : [...customBondRot.slots, slotNum];
+                        writeBondRotationSlots(next);
+                      }}
+                      className="mg-slot-chip justify-center w-full"
+                    >
+                      {slotNum} 号位
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-text-secondary">
+                  候选名单（按序替补 · {customBondRot.servantIds.length} 名）
+                </span>
+                {catalogError && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchCatalog(true)}
+                    className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                  >
+                    重试资料
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="bond-rot-open-picker"
+                disabled={isRunning}
+                onClick={() => setBondPickerOpen(true)}
+                className="w-full rounded-lg border border-border bg-bg-secondary/50 hover:bg-bg-hover/70 p-2 text-left transition-colors cursor-pointer disabled:opacity-50 space-y-1.5"
+              >
+                {customBondRot.servantIds.length === 0 ? (
+                  <div className="flex items-center justify-between text-[12.5px] text-text-muted py-0.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5" />
+                      <span>点击选择并排序候选从者…</span>
+                    </span>
+                    <span className="text-accent text-[12px]">选择</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {customBondRot.servantIds.slice(0, 6).map((sid, idx) => (
+                        <span
+                          key={sid}
+                          data-testid={`bond-rot-chip-${sid}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-primary border border-border text-[11.5px]"
+                        >
+                          <span className="text-accent font-semibold tabular-nums">#{idx + 1}</span>
+                          <ServantFace
+                            id={sid}
+                            name={getServantDisplayName(sid)}
+                            region={editorRegion}
+                            size={18}
+                          />
+                          <span className="max-w-[70px] truncate text-text-primary">
+                            {getServantDisplayName(sid)}
+                          </span>
+                        </span>
+                      ))}
+                      {customBondRot.servantIds.length > 6 && (
+                        <span className="text-[11.5px] text-accent font-medium">
+                          +{customBondRot.servantIds.length - 6} 名
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11.5px] text-accent text-right">
+                      点击增删或调整替补顺序 →
+                    </div>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {bondRotationConflicts.length > 0 && (
+          <div
+            className="rounded-md border border-warning/40 bg-warning/10 p-2 space-y-1 text-[11.5px] text-warning leading-snug"
+            data-testid="bond-rot-conflicts"
+          >
+            {bondRotationConflicts.map((msg, i) => (
+              <div key={i} className="flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{msg}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   // ==================== 右侧战斗设置区 ====================
   const rightSettings = (
     <div className="space-y-4">
@@ -986,6 +1401,9 @@ export function FarmingPage() {
         </div>
       )}
 
+      {/* 柱子战将羁绊换人置前，便于直接选人、设级与调序 */}
+      {effectiveMode === 'finale' && bondRotationSection}
+
       {/* 1. 基础开关 */}
       <div className="mg-setting-group">
         <div className="mg-section-title">战斗选项</div>
@@ -1017,32 +1435,40 @@ export function FarmingPage() {
         </div>
 
         {state.useScheme && state.formationMode === '自动' && (
-          <div className="mt-3 pt-3 border-t border-border space-y-2.5 mg-aside-options-stacked">
+          <div className="mt-3 pt-3 border-t border-border space-y-3 mg-aside-auto-formation">
             <div className="text-[12.5px] font-semibold text-text-secondary">自动编队细项</div>
-            <OptionEditor
-              instanceId={instance.id}
-              taskId={farmingTask.id}
-              optionKey={FARMING_OPT.AUTO_SUPPORT_REPLACE}
-              disabled={isRunning}
-            />
-            <OptionEditor
-              instanceId={instance.id}
-              taskId={farmingTask.id}
-              optionKey={FARMING_OPT.AUTO_EQUIP_SWITCH}
-              disabled={isRunning}
-            />
-            <OptionEditor
-              instanceId={instance.id}
-              taskId={farmingTask.id}
-              optionKey={FARMING_OPT.AUTO_EQUIP_MISSING}
-              disabled={isRunning}
-            />
-            <OptionEditor
-              instanceId={instance.id}
-              taskId={farmingTask.id}
-              optionKey={FARMING_OPT.AUTO_FILL_BOND}
-              disabled={isRunning}
-            />
+            <div className="mg-aside-switch-row">
+              <OptionEditor
+                instanceId={instance.id}
+                taskId={farmingTask.id}
+                optionKey={FARMING_OPT.AUTO_SUPPORT_REPLACE}
+                disabled={isRunning}
+              />
+            </div>
+            <div className="mg-aside-switch-row">
+              <OptionEditor
+                instanceId={instance.id}
+                taskId={farmingTask.id}
+                optionKey={FARMING_OPT.AUTO_EQUIP_SWITCH}
+                disabled={isRunning}
+              />
+            </div>
+            <div className="mg-aside-options-stacked">
+              <OptionEditor
+                instanceId={instance.id}
+                taskId={farmingTask.id}
+                optionKey={FARMING_OPT.AUTO_EQUIP_MISSING}
+                disabled={isRunning}
+              />
+            </div>
+            <div className="mg-aside-switch-row">
+              <OptionEditor
+                instanceId={instance.id}
+                taskId={farmingTask.id}
+                optionKey={FARMING_OPT.AUTO_FILL_BOND}
+                disabled={isRunning}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -1080,9 +1506,12 @@ export function FarmingPage() {
         </div>
       </div>
 
-      {/* 3. 羁绊控制（四项相互独立） */}
+      {/* 普通模式下羁绊换人置于羁绊停止上方 */}
+      {effectiveMode !== 'finale' && bondRotationSection}
+
+      {/* 3. 羁绊停止与梦火 */}
       <div className="mg-setting-group">
-        <div className="mg-section-title">羁绊与梦火</div>
+        <div className="mg-section-title">羁绊停止与梦火</div>
         <div className="space-y-3">
           <div className="space-y-2">
             <div className="mg-setting-row">
@@ -1146,35 +1575,6 @@ export function FarmingPage() {
                     {slot.label}
                   </button>
                 ))}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="mg-setting-row">
-              <span className="mg-setting-label">满羁绊自动换人</span>
-              <select
-                data-testid="farming-bond-rotation"
-                disabled={isRunning}
-                value={state.bondRotationMode}
-                onChange={(e) =>
-                  setSelect(FARMING_OPT.BOND_ROTATION, e.target.value as BondRotationModeName)
-                }
-                className="mg-select w-28"
-              >
-                <option value="inherit">沿用方案</option>
-                <option value="custom">自定义</option>
-                <option value="off">关闭</option>
-              </select>
-            </div>
-            {state.bondRotationMode === 'custom' && (
-              <div className="pt-1.5">
-                <OptionEditor
-                  instanceId={instance.id}
-                  taskId={farmingTask.id}
-                  optionKey={FARMING_OPT.BOND_ROTATION}
-                  disabled={isRunning}
-                />
               </div>
             )}
           </div>
@@ -1379,6 +1779,24 @@ export function FarmingPage() {
           });
         }}
         onClose={() => setFarmingConfirmOpen(false)}
+      />
+
+      <ServantPickerModal
+        open={bondPickerOpen}
+        mode="multi"
+        title="配置羁绊换人候选名单"
+        subtitle="支持搜索、筛选、排序与多选；按此顺序依次替补，超过 3 人也将完整传入"
+        catalog={catalog}
+        catalogLoading={catalogLoading}
+        catalogError={catalogError}
+        onRetryCatalog={() => void fetchCatalog(true)}
+        region={editorRegion}
+        initialSelectedIds={customBondRot.servantIds}
+        onCancel={() => setBondPickerOpen(false)}
+        onConfirm={(ids) => {
+          writeBondRotationCandidates(ids);
+          setBondPickerOpen(false);
+        }}
       />
     </>
   );

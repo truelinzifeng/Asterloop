@@ -619,3 +619,154 @@ test('Suite A5: Read-only announcement blocks all download/install/pending-updat
   });
   assert.equal(await updateSvc.getPendingUpdateInfo(), null);
 });
+
+test('Suite A6: Expball auto-feed servant/level validation & Pillar Battle Bond Rotation (>3 candidates, level 10, backline slots) wire payload', async () => {
+  const iface = loadMergedV2066Interface();
+
+  // 1. Expball servant cases & target level validation
+  const meta = farming.parseExpballServantCases(iface);
+  assert.ok(meta.allowedIds.size >= 400, 'should parse all upstream expball servant cases');
+  assert.equal(meta.allowedIds.has(800100), true);
+  assert.equal(meta.allowedIds.has(100100), true);
+  assert.equal(farming.validateFeedTargetLevel('90').valid, true);
+  assert.equal(farming.validateFeedTargetLevel('120').valid, true);
+  assert.equal(farming.validateFeedTargetLevel('1').valid, true);
+  assert.equal(farming.validateFeedTargetLevel('0').valid, false);
+  assert.equal(farming.validateFeedTargetLevel('121').valid, false);
+  assert.equal(farming.validateFeedTargetLevel('').valid, false);
+
+  // 2. Expball safety guard blocks missing servant or invalid level, allows valid test_servant & off-state
+  const feedTaskBase: SelectedTask = {
+    id: 'task-fpce-1',
+    taskName: '搓丸子',
+    enabled: true,
+    optionValues: {
+      [farming.FP_CE_OPT.RUN_MODE]: { type: 'select', caseName: 'normal' },
+      [farming.FP_CE_OPT.AUTO_FEED]: { type: 'select', caseName: 'on' },
+      [farming.FP_CE_OPT.FEED_SERVANT]: { type: 'select', caseName: 'none' },
+      [farming.FP_CE_OPT.FEED_TARGET_LEVEL]: { type: 'input', values: { target_level: '90' } },
+    },
+  };
+  const badFeedWire = JSON.stringify({
+    执行搓丸子: { attach: { mode: 'normal', levelup: true, level_servant_id: '', target_level: 90 } },
+  });
+  assert.equal(supportPolicy.validatePersonalModeTaskSafety(feedTaskBase, badFeedWire).safe, false);
+
+  const badLevelWire = JSON.stringify({
+    执行搓丸子: {
+      attach: { mode: 'normal', levelup: true, level_servant_id: '100100', target_level: 125 },
+    },
+  });
+  assert.equal(supportPolicy.validatePersonalModeTaskSafety(feedTaskBase, badLevelWire).safe, false);
+
+  const goodTestServantWire = JSON.stringify({
+    执行搓丸子: {
+      attach: { mode: 'test_servant', levelup: false, level_servant_id: '100100', target_level: 90 },
+    },
+  });
+  assert.equal(
+    supportPolicy.validatePersonalModeTaskSafety(feedTaskBase, goodTestServantWire).safe,
+    true,
+  );
+
+  // Off preserves selection in optionValues while levelup=false passes safety cleanly
+  const offFeedWire = JSON.stringify({
+    执行搓丸子: {
+      attach: { mode: 'normal', levelup: false, level_servant_id: '100100', target_level: 90 },
+    },
+  });
+  assert.equal(supportPolicy.validatePersonalModeTaskSafety(feedTaskBase, offFeedWire).safe, true);
+
+  // 3. Pillar Battle Bond Rotation (>3 ordered candidates, specified level 10, backline slots 4/5/6)
+  const orderedIds = [800100, 100100, 200100, 300100, 400100];
+  const finaleTask: SelectedTask = {
+    id: 'task-finale-rot-1',
+    taskName: farming.FINALE_TASK_NAME,
+    enabled: true,
+    optionValues: {
+      [farming.FINALE_OPT.BATTLE_MODE]: { type: 'select', caseName: 'native' },
+      [farming.FARMING_OPT.BATTLE_COUNT]: { type: 'input', values: { battle_count: '20' } },
+      [farming.FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: false },
+      [farming.FARMING_OPT.BOND_ROTATION]: { type: 'select', caseName: 'custom' },
+      [farming.FARMING_OPT.BOND_ROTATION_TRIGGERS]: { type: 'checkbox', caseNames: [] },
+      [farming.FARMING_OPT.BOND_ROTATION_LEVELS]: {
+        type: 'input',
+        values: { bond_rotation_levels: '10,11' },
+      },
+      [farming.FARMING_OPT.BOND_ROTATION_SLOTS]: {
+        type: 'checkbox',
+        caseNames: ['slot4', 'slot5', 'slot6'],
+      },
+      [farming.FARMING_OPT.BOND_ROTATION_SOURCE]: { type: 'select', caseName: 'manual' },
+      [farming.FARMING_OPT.BOND_ROTATION_CANDIDATES]: {
+        type: 'input',
+        values: { servant_ids: orderedIds.join(',') },
+      },
+      [farming.FARMING_OPT.BOND_ROTATION_EXTRA]: {
+        type: 'input',
+        values: { bond_rotation_extra: orderedIds.slice(3).join(',') },
+      },
+    },
+  };
+
+  const state = farming.readFarmingState(finaleTask);
+  assert.equal(state.bondRotationMode, 'custom');
+  assert.equal(state.bondRotationCustom.replaceMax, false);
+  assert.deepEqual(state.bondRotationCustom.replaceLevels, [10, 11]);
+  assert.deepEqual(state.bondRotationCustom.slots, [4, 5, 6]);
+  assert.deepEqual(state.bondRotationCustom.servantIds, orderedIds);
+
+  const err = farming.validateFarmingState(state, SAMPLE_SCHEMES, {
+    mode: 'finale',
+    finaleState: farming.readFinaleInventoryState(finaleTask, false, false, 'support_or_team'),
+    supportsFinaleInventory: true,
+  });
+  assert.equal(err, null);
+
+  const plan = farming.buildFarmingSubmissionPlan({
+    instance: makeInstance([finaleTask]),
+    farmingTask: finaleTask,
+    projectInterface: iface,
+    controllerName: 'ADB',
+    resourceName: '官服',
+    globalOptionValues: {},
+    schemes: SAMPLE_SCHEMES,
+    mode: 'finale',
+    finaleQuestOrderConfirmed: false,
+    finaleSell5Confirmed: false,
+    finaleStartLocation: 'support_or_team',
+  });
+  assert.ok(plan.effectiveBondRotationText.includes('指定 10 级'));
+  assert.ok(plan.effectiveBondRotationText.includes('4、5、6 号位'));
+  assert.equal(plan.effectiveBondRotationCandidates?.length, 5);
+
+  const wire = mergeWireLayers(plan.pipelineOverrideRaw);
+  const rotAttach = wire['原生自动战斗_多次入口']?.attach;
+  assert.ok(rotAttach, 'repeat entry attach must be present');
+  assert.equal(rotAttach.bond_rotation_mode, 'custom');
+  assert.equal(rotAttach.bond_rotation_max, false);
+  assert.equal(rotAttach.bond_rotation_nine, false);
+  assert.deepEqual(rotAttach.bond_rotation_levels, [10, 11]);
+  assert.equal(rotAttach.bond_rotation_slot_1, false);
+  assert.equal(rotAttach.bond_rotation_slot_2, false);
+  assert.equal(rotAttach.bond_rotation_slot_3, false);
+  assert.equal(rotAttach.bond_rotation_slot_4, true);
+  assert.equal(rotAttach.bond_rotation_slot_5, true);
+  assert.equal(rotAttach.bond_rotation_slot_6, true);
+  assert.equal(rotAttach.bond_rotation_candidate_1, '800100');
+  assert.equal(rotAttach.bond_rotation_candidate_2, '100100');
+  assert.equal(rotAttach.bond_rotation_candidate_3, '200100');
+  assert.equal(rotAttach.bond_rotation_extra, '300100,400100');
+
+  // Verify config sanitizer preserves Asterloop local extension keys across config sync & restart
+  const helpersMod = await import('../src/stores/helpers.ts');
+  const sanitized = helpersMod.sanitizeOptionValues(finaleTask.optionValues, iface.option ?? {});
+  assert.deepEqual(sanitized[farming.FARMING_OPT.BOND_ROTATION_LEVELS], {
+    type: 'input',
+    values: { bond_rotation_levels: '10,11' },
+  });
+  assert.deepEqual(sanitized[farming.FARMING_OPT.BOND_ROTATION_CANDIDATES], {
+    type: 'input',
+    values: { servant_ids: orderedIds.join(',') },
+  });
+});

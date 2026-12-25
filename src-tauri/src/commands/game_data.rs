@@ -30,13 +30,19 @@ const MIN_VALID_MYSTIC_CODES: usize = 10;
 #[serde(rename_all = "camelCase")]
 pub struct BattleCatalogItem {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_jp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_no: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -313,6 +319,16 @@ fn parse_atlas_basic_list(
             continue;
         };
         let collection_no = item.get("collectionNo").and_then(|v| v.as_i64());
+        let class_name = item
+            .get("className")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let rarity = item
+            .get("rarity")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u8::try_from(n).ok());
         let face_url = item
             .get("face")
             .and_then(|v| v.as_str())
@@ -325,6 +341,9 @@ fn parse_atlas_basic_list(
                 name: name.to_string(),
                 name_jp: if is_jp { Some(name.to_string()) } else { None },
                 collection_no,
+                class_name,
+                rarity,
+                aliases: None,
                 face_url,
                 source: Some("atlas_online".to_string()),
             },
@@ -377,6 +396,9 @@ fn parse_atlas_mystic_codes(
                 name: name.to_string(),
                 name_jp: if is_jp { Some(name.to_string()) } else { None },
                 collection_no: None,
+                class_name: None,
+                rarity: None,
+                aliases: None,
                 face_url,
                 source: Some("atlas_online".to_string()),
             },
@@ -424,6 +446,9 @@ fn parse_atlas_items(raw: &serde_json::Value, is_jp: bool) -> HashMap<String, Ba
                 name: name.to_string(),
                 name_jp: if is_jp { Some(name.to_string()) } else { None },
                 collection_no: None,
+                class_name: None,
+                rarity: None,
+                aliases: None,
                 face_url: icon_url,
                 source: Some("atlas_online".to_string()),
             },
@@ -709,12 +734,26 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
                     continue;
                 };
                 let collection_no = item.get("collectionNo").and_then(|v| v.as_i64());
+                let class_name = item
+                    .get("className")
+                    .or_else(|| item.get("class"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let rarity = item
+                    .get("rarity")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok());
                 servants.insert(
                     key,
                     BattleCatalogItem {
                         name,
                         name_jp,
                         collection_no,
+                        class_name,
+                        rarity,
+                        aliases: None,
                         face_url: None,
                         source: Some("local_bundled".to_string()),
                     },
@@ -748,12 +787,19 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
                     continue;
                 };
                 let collection_no = item.get("collectionNo").and_then(|v| v.as_i64());
+                let rarity = item
+                    .get("rarity")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok());
                 equips.insert(
                     key,
                     BattleCatalogItem {
                         name,
                         name_jp,
                         collection_no,
+                        class_name: None,
+                        rarity,
+                        aliases: None,
                         face_url: None,
                         source: Some("local_bundled".to_string()),
                     },
@@ -792,10 +838,93 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
                         name,
                         name_jp,
                         collection_no: None,
+                        class_name: None,
+                        rarity: None,
+                        aliases: None,
                         face_url: None,
                         source: Some("local_bundled".to_string()),
                     },
                 );
+            }
+        }
+    }
+
+    // 从 agent/custom/servant_list.json 补齐职阶、星级、别名与图鉴编号（本地离线也可完整筛选）
+    let svt_list_path = exe_dir.join("agent").join("custom").join("servant_list.json");
+    if let Some(svt_list) = read_json_file_lossy(&svt_list_path) {
+        if let Some(arr) = svt_list.get("servants").and_then(|v| v.as_array()) {
+            local_loaded = true;
+            for item in arr {
+                let id_str = item
+                    .get("id")
+                    .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_i64().map(|n| n.to_string())));
+                let Some(key) = id_str.filter(|s| !s.trim().is_empty()) else {
+                    continue;
+                };
+                let class_name = item
+                    .get("class")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let rarity = item
+                    .get("rarity")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok());
+                let collection_no = item.get("collection_no").and_then(|v| v.as_i64());
+                let name_cn = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let name_jp = item
+                    .get("name_jp")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let aliases: Option<Vec<String>> = item
+                    .get("aliases")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
+
+                if let Some(existing) = servants.get_mut(&key) {
+                    if existing.class_name.is_none() {
+                        existing.class_name = class_name;
+                    }
+                    if existing.rarity.is_none() {
+                        existing.rarity = rarity;
+                    }
+                    if existing.collection_no.is_none() {
+                        existing.collection_no = collection_no;
+                    }
+                    if existing.name_jp.is_none() {
+                        existing.name_jp = name_jp;
+                    }
+                    if existing.aliases.is_none() {
+                        existing.aliases = aliases;
+                    }
+                } else if let Some(chosen_name) = if is_jp { name_jp.clone().or(name_cn) } else { name_cn } {
+                    servants.insert(
+                        key,
+                        BattleCatalogItem {
+                            name: chosen_name,
+                            name_jp,
+                            collection_no,
+                            class_name,
+                            rarity,
+                            aliases,
+                            face_url: None,
+                            source: Some("local_bundled".to_string()),
+                        },
+                    );
+                }
             }
         }
     }
@@ -806,6 +935,9 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
                 name: v,
                 name_jp: None,
                 collection_no: None,
+                class_name: None,
+                rarity: None,
+                aliases: None,
                 face_url: None,
                 source: Some("local_bundled".to_string()),
             });
@@ -815,6 +947,9 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
                 name: v,
                 name_jp: None,
                 collection_no: None,
+                class_name: None,
+                rarity: None,
+                aliases: None,
                 face_url: None,
                 source: Some("local_bundled".to_string()),
             });
@@ -830,7 +965,24 @@ pub fn get_battle_catalog_for_region(region: Option<&str>) -> Result<BattleDispl
     if let Some(cached) = online_cache {
         online_hash = Some(cached.hash);
         online_updated_at = Some(cached.updated_at);
-        for (k, v) in cached.servants {
+        for (k, mut v) in cached.servants {
+            if let Some(prev) = servants.get(&k) {
+                if v.class_name.is_none() {
+                    v.class_name = prev.class_name.clone();
+                }
+                if v.rarity.is_none() {
+                    v.rarity = prev.rarity;
+                }
+                if v.collection_no.is_none() {
+                    v.collection_no = prev.collection_no;
+                }
+                if v.name_jp.is_none() {
+                    v.name_jp = prev.name_jp.clone();
+                }
+                if v.aliases.is_none() {
+                    v.aliases = prev.aliases.clone();
+                }
+            }
             servants.insert(k, v);
         }
         for (k, v) in cached.equips {
@@ -1114,6 +1266,9 @@ mod tests {
                     name: format!("国服从者{i}"),
                     name_jp: None,
                     collection_no: Some(i),
+                    class_name: Some("saber".to_string()),
+                    rarity: Some(5),
+                    aliases: None,
                     face_url: Some(format!("https://static.atlasacademy.io/CN/Faces/f_{i}0.png")),
                     source: Some("atlas_online".to_string()),
                 },
@@ -1127,6 +1282,9 @@ mod tests {
                     name: format!("国服礼装{i}"),
                     name_jp: None,
                     collection_no: Some(i),
+                    class_name: None,
+                    rarity: Some(5),
+                    aliases: None,
                     face_url: Some(format!("https://static.atlasacademy.io/CN/Faces/f_{i}0.png")),
                     source: Some("atlas_online".to_string()),
                 },

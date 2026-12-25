@@ -45,12 +45,29 @@ export type OptionValueSanitizeLogger = (message: string) => void;
  * 校验保存的选项值是否仍符合当前 Project Interface 定义。
  * 返回 null 表示应丢弃保存值并回退到当前默认值。
  */
+const LOCAL_EXTENSION_INPUT_FIELDS: Record<string, readonly string[]> = {
+  换人指定等级: ['bond_rotation_levels'],
+  换人候选名单: ['servant_ids'],
+};
+
 export const sanitizeOptionValue = (
   optionKey: string,
   value: OptionValue,
   allOptions: Record<string, OptionDefinition>,
   warn?: OptionValueSanitizeLogger,
 ): OptionValue | null => {
+  const localExtFields = LOCAL_EXTENSION_INPUT_FIELDS[optionKey];
+  if (localExtFields && !allOptions[optionKey]) {
+    if (value.type !== 'input') return null;
+    const values: Record<string, string> = {};
+    for (const field of localExtFields) {
+      if (typeof value.values[field] === 'string') {
+        values[field] = value.values[field];
+      }
+    }
+    return { type: 'input', values };
+  }
+
   const optionDef = allOptions[optionKey];
   if (!optionDef) {
     warn?.(`选项 "${optionKey}" 已不存在，已丢弃保存值`);
