@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Deep midnight-indigo radial background (completely clean, zero blemishes) -->
+    <radialGradient id="bgGrad" cx="48%" cy="44%" r="66%" fx="48%" fy="44%">
+      <stop offset="0%" stop-color="#191461"/>
+      <stop offset="50%" stop-color="#0d093c"/>
+      <stop offset="100%" stop-color="#05031e"/>
+    </radialGradient>
+
+    <!-- Soft ambient starlight aura -->
+    <radialGradient id="starAura" cx="50%" cy="50%" r="44%">
+      <stop offset="0%" stop-color="#fff0c8" stop-opacity="0.24"/>
+      <stop offset="45%" stop-color="#2ee6c9" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0a0630" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Continuous orbital ring gradient (exact shared endpoint colors for 100% seamless transition) -->
+    <linearGradient id="orbitRingBack" x1="10%" y1="66%" x2="90%" y2="28%">
+      <stop offset="0%" stop-color="#22c7bc"/>
+      <stop offset="50%" stop-color="#0d6e82"/>
+      <stop offset="100%" stop-color="#14d4bc"/>
+    </linearGradient>
+
+    <linearGradient id="orbitRingFront" x1="10%" y1="66%" x2="90%" y2="28%">
+      <stop offset="0%" stop-color="#22c7bc"/>
+      <stop offset="38%" stop-color="#7efbe3"/>
+      <stop offset="76%" stop-color="#20e2c5"/>
+      <stop offset="100%" stop-color="#14d4bc"/>
+    </linearGradient>
+
+    <!-- Silky 4-facet ivory-gold star gradients -->
+    <linearGradient id="facetTL" x1="15%" y1="5%" x2="95%" y2="95%">
+      <stop offset="0%" stop-color="#fffef8"/>
+      <stop offset="100%" stop-color="#faecc9"/>
+    </linearGradient>
+    <linearGradient id="facetTR" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7e1ad"/>
+      <stop offset="100%" stop-color="#e4be7b"/>
+    </linearGradient>
+    <linearGradient id="facetBL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f0d49a"/>
+      <stop offset="100%" stop-color="#d2a55e"/>
+    </linearGradient>
+    <linearGradient id="facetBR" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0ba74"/>
+      <stop offset="100%" stop-color="#b8883e"/>
+    </linearGradient>
+
+    <!-- Seamless tapered orbital ring shape (outer ellipse minus offset inner ellipse, evenodd) -->
+    <path id="orbitLoopShape" fill-rule="evenodd" d="
+      M 512,334 A 428,194 0 1,1 511.9,334 Z
+      M 498,354 A 398,158 0 1,1 497.9,354 Z
+    "/>
+
+    <clipPath id="squircleClip">
+      <rect x="24" y="24" width="976" height="976" rx="224" ry="224"/>
+    </clipPath>
+
+    <!-- Clean split along the ellipse equator y=528 in local rotated space: zero step, zero seam -->
+    <clipPath id="clipBackHalf">
+      <rect x="0" y="0" width="1024" height="528"/>
+    </clipPath>
+    <clipPath id="clipFrontHalf">
+      <rect x="0" y="527.2" width="1024" height="500"/>
+    </clipPath>
+
+    <filter id="ribbonShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#030214" flood-opacity="0.55"/>
+    </filter>
+    <filter id="starGlow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="0" stdDeviation="12" flood-color="#ffeab3" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#squircleClip)">
+    <!-- Deep indigo badge -->
+    <rect x="24" y="24" width="976" height="976" rx="224" ry="224" fill="url(#bgGrad)"/>
+    <circle cx="512" cy="500" r="420" fill="url(#starAura)"/>
+    <rect x="28" y="28" width="968" height="968" rx="220" ry="220"
+          fill="none" stroke="#8ff7e6" stroke-opacity="0.14" stroke-width="5"/>
+
+    <!-- BACK HALF OF SEAMLESS ORBITAL RING (behind star) -->
+    <g transform="rotate(-27 512 528)" clip-path="url(#clipBackHalf)">
+      <use href="#orbitLoopShape" fill="url(#orbitRingBack)"/>
+    </g>
+
+    <!-- RAZOR-SMOOTH 4-POINTED FACETED IVORY-GOLD STAR -->
+    <g filter="url(#starGlow)">
+      <!-- Top-Left facet: single smooth cubic curve (512,110) -> (218,512) -->
+      <path d="M 512,512 L 512,110 C 492,388 424,492 218,512 Z" fill="url(#facetTL)"/>
+      <!-- Top-Right facet -->
+      <path d="M 512,512 L 512,110 C 532,388 600,492 806,512 Z" fill="url(#facetTR)"/>
+      <!-- Bottom-Left facet -->
+      <path d="M 512,512 L 218,512 C 424,532 492,636 512,914 Z" fill="url(#facetBL)"/>
+      <!-- Bottom-Right facet -->
+      <path d="M 512,512 L 806,512 C 600,532 532,636 512,914 Z" fill="url(#facetBR)"/>
+
+      <!-- Subtle crisp ridge highlight -->
+      <path d="M 512,124 L 512,512 L 232,512" fill="none" stroke="#ffffff" stroke-opacity="0.52" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M 512,512 L 792,512" fill="none" stroke="#fff7df" stroke-opacity="0.28" stroke-width="2"/>
+      <path d="M 512,512 L 512,900" fill="none" stroke="#8a5e1e" stroke-opacity="0.28" stroke-width="2"/>
+    </g>
+
+    <!-- FRONT HALF OF SEAMLESS ORBITAL RING (sweeping cleanly across lower star) -->
+    <g transform="rotate(-27 512 528)" clip-path="url(#clipFrontHalf)" filter="url(#ribbonShadow)">
+      <use href="#orbitLoopShape" fill="url(#orbitRingFront)"/>
+    </g>
+  </g>
+</svg>

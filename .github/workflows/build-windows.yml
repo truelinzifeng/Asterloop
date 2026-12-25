@@ -1,0 +1,205 @@
+name: Build Windows x64 Portable (Asterloop)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Portable package version label (e.g. v1.0.0-rc.1)"
+        required: false
+        default: "v1.0.0-rc.1"
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_MAAFGO_TAG: "v2.0.66"
+  UPSTREAM_MAAFGO_ASSET: "MaaFgo-win-x86_64-v2.0.66-MXU.zip"
+  UPSTREAM_MAAFGO_URL: "https://github.com/xlxyvergil/MaaFgo/releases/download/v2.0.66/MaaFgo-win-x86_64-v2.0.66-MXU.zip"
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version label
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $tag = "${{ github.ref }}".Replace("refs/tags/", "")
+          } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
+            $tag = "${{ github.event.inputs.release_version }}"
+          } else {
+            $tag = "v1.0.0-rc.1"
+          }
+          echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved Asterloop release label: $tag"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Setup Rust stable (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "asterloop-win-x64"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & run TypeScript unit tests
+        run: |
+          npx tsc --noEmit
+          npx tsx --test tests/round5FinaleNavGameData.test.ts
+
+      - name: Build Asterloop Windows x64 Release executable
+        run: pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc
+
+      - name: Verify compiled Asterloop.exe metadata
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/x86_64-pc-windows-msvc/release/Asterloop.exe"
+          if (-not (Test-Path $exe)) { throw "Missing compiled $exe" }
+          $item = Get-Item $exe
+          Write-Host "Compiled: $($item.FullName) ($($item.Length) bytes)"
+          $item.VersionInfo | Format-List ProductName, FileVersion, FileDescription, OriginalFilename
+
+      - name: Download upstream MaaFgo v2.0.66 Windows x64 runtime package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging | Out-Null
+          $zipPath = "staging/$env:UPSTREAM_MAAFGO_ASSET"
+          Write-Host "Downloading $env:UPSTREAM_MAAFGO_URL ..."
+          Invoke-WebRequest -Uri $env:UPSTREAM_MAAFGO_URL -OutFile $zipPath -UseBasicParsing
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Upstream asset downloaded: $((Get-Item $zipPath).Length) bytes, SHA256=$hash"
+
+      - name: Assemble clean Asterloop Windows x64 portable directory
+        shell: pwsh
+        run: |
+          $extractDir = "staging/upstream-extract"
+          $outDir = "staging/portable/Asterloop"
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Expand-Archive -Path "staging/$env:UPSTREAM_MAAFGO_ASSET" -DestinationPath $extractDir -Force
+
+          # Handle either flat ZIP or single top-level folder
+          $children = Get-ChildItem -Path $extractDir
+          if ($children.Count -eq 1 -and $children[0].PSIsContainer) {
+            $srcRoot = $children[0].FullName
+          } else {
+            $srcRoot = $extractDir
+          }
+          Write-Host "Upstream extracted root: $srcRoot"
+          Copy-Item -Path (Join-Path $srcRoot "*") -Destination $outDir -Recurse -Force
+
+          # Remove upstream executable/pdb/external dist so Asterloop.exe + embedded frontend is the sole entry
+          $removeList = @("mxu.exe", "MXU.exe", "MaaFgo.exe", "mxu.pdb", "MXU.pdb", "dist")
+          foreach ($item in $removeList) {
+            $p = Join-Path $outDir $item
+            if (Test-Path $p) {
+              Write-Host "Removing upstream item: $item"
+              Remove-Item -Path $p -Recurse -Force
+            }
+          }
+
+          # Remove any pre-existing personal config/cache/debug dirs if present
+          foreach ($dirty in @("config", "debug", "cache")) {
+            $p = Join-Path $outDir $dirty
+            if (Test-Path $p) {
+              Write-Host "Cleaning directory before packaging: $dirty"
+              Remove-Item -Path $p -Recurse -Force
+            }
+          }
+
+          # Install freshly compiled Asterloop.exe & documentation
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/Asterloop.exe" -Destination $outDir -Force
+          Copy-Item "LICENSE" -Destination $outDir -Force
+          Copy-Item "NOTICE.md" -Destination $outDir -Force
+          Copy-Item "README.md" -Destination $outDir -Force
+          Copy-Item "assets/Asterloop.ico" -Destination $outDir -Force
+
+          Write-Host "=== Assembled Asterloop portable root ==="
+          Get-ChildItem -Path $outDir | Format-Table Name, Length, Mode
+
+          # Verify essential upstream runtime directories exist
+          foreach ($req in @("Asterloop.exe", "interface.json", "agent", "resource", "tasks", "options", "web")) {
+            if (-not (Test-Path (Join-Path $outDir $req))) {
+              throw "Missing required portable item: $req"
+            }
+          }
+
+      - name: Package clean portable ZIP & SHA256SUMS (BEFORE smoke run)
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $releaseDir = "staging/release"
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+
+          $zipName = "Asterloop-$tag-win-x86_64-portable.zip"
+          $zipPath = Join-Path $releaseDir $zipName
+          # Use .NET ZipFile (fast, preserves directory root 'Asterloop/')
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path "staging/portable").Path,
+            (Join-Path (Resolve-Path $releaseDir).Path $zipName),
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash "staging/portable/Asterloop/Asterloop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $ifaceHash = (Get-FileHash "staging/portable/Asterloop/interface.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  Asterloop/Asterloop.exe"
+            "$ifaceHash  Asterloop/interface.json"
+          ) | Out-File -FilePath (Join-Path $releaseDir "SHA256SUMS.txt") -Encoding ascii
+
+          Get-Content (Join-Path $releaseDir "SHA256SUMS.txt")
+          Write-Host "ZIP size: $((Get-Item $zipPath).Length) bytes"
+
+      - name: Run Windows smoke test on clean extracted ZIP copy
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $zipPath = "staging/release/Asterloop-$tag-win-x86_64-portable.zip"
+          $smokeRoot = "staging/smoke-extract"
+          New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
+          Expand-Archive -Path $zipPath -DestinationPath $smokeRoot -Force
+          $appDir = Join-Path (Resolve-Path $smokeRoot).Path "Asterloop"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/windows_smoke_check.ps1 -AppDir $appDir -ReportPath "staging/release/windows-smoke-report.json"
+          Get-Content "staging/release/windows-smoke-report.json"
+
+      - name: Upload Windows portable release & smoke artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Asterloop-win-x86_64-${{ steps.ver.outputs.tag }}
+          path: |
+            staging/release/Asterloop-*-win-x86_64-portable.zip
+            staging/release/SHA256SUMS.txt
+            staging/release/windows-smoke-report.json
+          if-no-files-found: error
