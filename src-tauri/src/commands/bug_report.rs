@@ -1238,6 +1238,7 @@ impl BugReportManager {
         // 1. 权威场次进度回传
         if let Some(prog) = parsed
             .get("focus")
+            .or_else(|| parsed.pointer("/node_details/focus"))
             .and_then(|f| f.get("asterloop_farming_progress"))
         {
             let prog_root = prog.get("root_task_id").and_then(|v| v.as_i64());

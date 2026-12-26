@@ -1,4 +1,17 @@
 export default {
+  runProgress: {
+    "unit": "battles",
+    "label": "Run progress",
+    "preparing": "Preparing #{{count}}",
+    "battle": "Battle #{{count}}",
+    "inventory": "Managing inventory",
+    "rotation": "Rotating servants",
+    "settlement": "Settling",
+    "finished": "Complete",
+    "remaining": "{{percent}}% · {{left}} left",
+    "timing": "Avg {{mean}} · ETA {{eta}}",
+    "previous": "Last run {{done}} / {{total}}"
+  },
   account: {
     "noRun": "Switch to a task page to start a run.",
     "title": "My account",
@@ -9,11 +22,11 @@ export default {
     "latest": "Import latest file",
     "tools": "Tool settings",
     "external": "Open Chaldea externally",
-    "guide": "Choose a trusted local tool such as start.cmd and an output folder outside sync. Import the latest file when the tool finishes.",
+    "guide": "The helper can launch Chaldea/start.cmd in the output folder or collect an exported toplogin. Supply your own trusted capture tool. Configure external tools to save to the local folder below.",
     "script": "Choose tool",
     "directory": "Choose output folder",
     "notSet": "Not configured",
-    "clear": "Clear paths",
+    "clear": "Restore defaults",
     "empty": "Drop a toplogin, .json or .txt file here, or configure an external tool.",
     "desktop": "Open the desktop app to use the library.",
     "privacy": "Only the latest snapshot per region is kept locally. Keep your source file outside synced folders.",

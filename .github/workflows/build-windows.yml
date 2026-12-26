@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Portable package version label (e.g. v1.4.0)"
+        description: "Portable package version label (e.g. v1.5.0)"
         required: false
-        default: "v1.4.0"
+        default: "v1.5.0"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
             $tag = "${{ github.event.inputs.release_version }}"
           } else {
-            $tag = "v1.4.0"
+            $tag = "v1.5.0"
           }
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Resolved Asterloop release label: $tag"
@@ -70,7 +70,7 @@ jobs:
       - name: Typecheck & run TypeScript unit tests
         run: |
           npx tsc --noEmit
-          npx tsx --test tests/accountLibrary.test.ts tests/singleInstanceFeatureNav.test.ts
+          npx tsx --test tests/farmingProgressPipe.test.ts tests/accountLibrary.test.ts tests/singleInstanceFeatureNav.test.ts
           if ($LASTEXITCODE -ne 0) { throw "Account library or navigation tests failed" }
           npx tsx --test tests/round5FinaleNavGameData.test.ts
           npx tsx --test tests/v130BondCounterUpdater.test.ts
@@ -154,6 +154,10 @@ jobs:
               }
             }
           }
+          New-Item -ItemType Directory -Force -Path "$outDir/tools/capture" | Out-Null
+          Copy-Item -Path "tools/capture/start.cmd","tools/capture/collect.ps1" -Destination "$outDir/tools/capture" -Force
+          & "$outDir/python/python.exe" -B tests/test_progress_pipe.py
+          if ($LASTEXITCODE -ne 0) { throw "Agent progress test failed" }
           Copy-Item "LICENSE" -Destination $outDir -Force
           Copy-Item "NOTICE.md" -Destination $outDir -Force
           Copy-Item "README.md" -Destination $outDir -Force
@@ -259,6 +263,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
           Expand-Archive -Path $zipPath -DestinationPath $smokeRoot -Force
           $appDir = Join-Path (Resolve-Path $smokeRoot).Path "Asterloop"
+          if (!(Test-Path "$appDir/tools/capture/start.cmd")) { throw "Missing local capture launcher" }
+          [void][scriptblock]::Create((Get-Content "$appDir/tools/capture/collect.ps1" -Raw))
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/windows_smoke_check.ps1 -AppDir $appDir -ReportPath "staging/release/windows-smoke-report.json"
           if ($LASTEXITCODE -ne 0) { throw "Windows smoke check failed" }
           $report = Get-Content "staging/release/windows-smoke-report.json" -Raw | ConvertFrom-Json

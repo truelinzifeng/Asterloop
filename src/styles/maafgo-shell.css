@@ -1726,3 +1726,60 @@ html.dark .mg-warn-box {
 [data-testid="confirm-bond-candidates"][data-expanded="true"] .mg-bond-avatar-grid--sm {
   max-height: none;
 }
+
+
+/* Use the same scroll origin for both panes. Keep the card shadow inside the scroller. */
+[data-maafgo-shell='true']:has(.mg-page--farming) [data-skin-slot='titlebar'] {
+  background: var(--color-bg-secondary);
+  border-bottom: 1px solid var(--color-border);
+  box-shadow: none;
+}
+[data-maafgo-shell='true'] .app-main--maafgo > [data-skin-slot='workspace']:has(.mg-page--farming) {
+  background: var(--color-bg-primary);
+  border-top: 0;
+  padding-top: 0;
+}
+.mg-page--farming .mg-page__body, .mg-page--farming .mg-page__main {
+  background: var(--color-bg-primary);
+}
+.mg-page--farming :is(.mg-page__main,.mg-page__aside) {
+  overscroll-behavior-y: none;
+  border-top: 0;
+  scroll-padding-top: 16px;
+}
+.mg-farming-stack { min-height: 100%; }
+.mg-live-progress {
+  width: clamp(250px, 29vw, 384px);
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+.mg-live-phase {
+  font-size: 12px;
+  color: var(--color-accent);
+  background: var(--color-accent-light);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.mg-live-progress progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  margin: 6px 0;
+  overflow: hidden;
+  border: none;
+  background: var(--color-border);
+  accent-color: var(--color-accent);
+}
+.mg-live-progress progress::-webkit-progress-bar { background: var(--color-border); }
+.mg-live-progress progress::-webkit-progress-value {
+  background: var(--color-accent);
+  transition: width 320ms ease-out;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mg-win-count { display:inline-block; animation: mg-victory 420ms ease-out; }
+}
+@keyframes mg-victory {
+  28% { color: var(--color-accent); transform: translateY(-2px); }
+}

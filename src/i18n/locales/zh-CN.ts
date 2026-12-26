@@ -1,4 +1,17 @@
 export default {
+  runProgress: {
+    "unit": "场",
+    "label": "本轮进度",
+    "preparing": "第 {{count}} 场准备中",
+    "battle": "第 {{count}} 场战斗中",
+    "inventory": "正在整理仓库",
+    "rotation": "羁绊换人中",
+    "settlement": "结算中",
+    "finished": "已完成",
+    "remaining": "{{percent}}% · 剩 {{left}} 场",
+    "timing": "平均 {{mean}} · 预计剩余 {{eta}}",
+    "previous": "上轮 {{done}} / {{total}} 场"
+  },
   account: {
     "noRun": "账号库没有可启动的任务，请先切换到任务页面。",
     "title": "我的账号库",
@@ -9,11 +22,11 @@ export default {
     "latest": "导入目录中最新抓包文件",
     "tools": "抓包设置",
     "external": "在外部打开 Chaldea",
-    "guide": "选择可信的本机脚本或程序（如 start.cmd），并指定同步目录外的抓包输出文件夹。脚本独立运行，抓包完成后再导入最新文件。",
+    "guide": "内置助手可启动输出目录下的 Chaldea/start.cmd，或收取已导出的 toplogin。实际抓包需另备可信工具。自选工具请将输出设为下方本机目录，避免同步。",
     "script": "选择脚本或程序",
     "directory": "选择输出目录",
     "notSet": "未配置",
-    "clear": "清除路径设置",
+    "clear": "恢复默认路径",
     "empty": "拖入 toplogin、.json 或 .txt 文件，或在抓包设置中配置外部脚本。",
     "desktop": "请在星回桌面端使用账号库。",
     "privacy": "每个区服只保留最近一次导入的本机快照。原文件由你保管，请放在同步目录之外。",

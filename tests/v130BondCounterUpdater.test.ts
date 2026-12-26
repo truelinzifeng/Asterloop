@@ -127,7 +127,7 @@ test('底栏计数：消费执行端权威进度回调（子 task_id 不被外�
     entry: '终章',
   });
   assert.equal(state.ended, true);
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 3, false).fullText, '0 / 3 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 3, false).fullText, '3 / 3 场');
 });
 
 test('底栏计数：停在羁绊达成画面照常计入本场，结束后内部保留实际场数，待机显示新计划从零开始', () => {
@@ -152,7 +152,7 @@ test('底栏计数：停在羁绊达成画面照常计入本场，结束后内�
   });
   assert.equal(state.ended, true);
   assert.equal(state.completedCount, 1);
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 5, false).fullText, '0 / 5 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 5, false).fullText, '1 / 5 场');
 
   // 新一轮开始归零
   const nextRun = tracker.beginFarmingProgressRun(5, 'run-next');

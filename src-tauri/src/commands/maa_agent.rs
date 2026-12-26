@@ -224,6 +224,34 @@ impl ChildOutputLog {
     }
 }
 
+// A small ASCII control record bypasses batched logs and the synthetic task lifecycle.
+// Only expose validated counters to the callback bus. Never forward arbitrary child JSON.
+fn farming_frame(line: &str) -> Option<String> {
+    let raw = line.strip_prefix("ASTERLOOP_PROGRESS ")?;
+    if raw.len() > 512 { return None; }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Progress {
+        root_task_id: i64,
+        run_id: String,
+        battle: u32,
+        completed: u32,
+        target: u32,
+        reason: String,
+        elapsed_ms: Option<u64>,
+    }
+    let p: Progress = serde_json::from_str(raw).ok()?;
+    if p.root_task_id <= 0 || p.battle == 0 || p.battle > p.target || p.completed > p.target
+        || !p.run_id.starts_with("run-") || p.run_id.len() > 96
+        || !p.run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !matches!(p.reason.as_str(), "preparing" | "inventory" | "victory" | "bond_stop")
+        || (matches!(p.reason.as_str(), "victory" | "bond_stop") && p.completed != p.battle)
+    { return None; }
+    Some(serde_json::json!({
+        "task_id": p.root_task_id, "run_id": p.run_id, "name": "星回-周回场次进度",
+        "focus": {"asterloop_farming_progress": p}
+    }).to_string())
+}
+
 /// 在单独线程中按行读取子进程输出：写入日志文件、记录日志并发送到前端日志面板。
 /// Agent 与 pretask 共用。
 pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
@@ -242,6 +270,14 @@ pub(crate) fn spawn_child_output_reader<R: Read + Send + 'static>(
                 Ok(0) => break,
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buffer);
+                    if stream == "stderr" && log_tag.starts_with("agent#") {
+                        if let Some(frame) = farming_frame(line.trim_end()) {
+                            let msg = "Asterloop.Farming.Progress";
+                            emit_callback_event(&batcher.app, &batcher.instance_id, msg, &frame);
+                            super::bug_report::on_maa_event(&batcher.app, &batcher.instance_id, msg, &frame);
+                            continue;
+                        }
+                    }
                     let clean_line = super::log_secrets::redact(line.trim_end());
                     let clean_line = clean_line.as_str();
                     log_file.write_line(stream, clean_line);
@@ -672,6 +708,9 @@ pub async fn start_tasks_impl(
                     msg,
                     detail,
                 );
+                super::bug_report::on_maa_event(
+                    &app_handle, &inst_id_for_sink, msg, normalized.as_deref().unwrap_or(detail),
+                );
                 emit_callback_event(
                     &app_handle,
                     &inst_id_for_sink,
@@ -693,6 +732,7 @@ pub async fn start_tasks_impl(
                 }
                 // 遥测：把失败节点挂到任务 Span 下，形成失败链路
                 super::telemetry::on_node_event(&inst_id_for_ctx_sink, msg, detail);
+                super::bug_report::on_maa_event(&app_handle, &inst_id_for_ctx_sink, msg, detail);
                 super::focus::emit_context(
                     &app_handle,
                     &inst_id_for_ctx_sink,
@@ -919,6 +959,11 @@ pub async fn start_tasks_impl(
             match super::maa_core::post_task_id(&tasker, &task.entry, &task.pipeline_override) {
                 Ok(task_id) => {
                     info!("[start_tasks] post_task returned task_id: {}", task_id);
+                    if task.pipeline_override.contains("asterloop_run_id") {
+                        super::bug_report::on_task_posted(
+                            &app, &instance_id, task_id, &task.entry, &task.pipeline_override,
+                        );
+                    }
                     task_id_pairs.push((task_id, task.selected_task_id.clone()));
                     // 立即登记，保证回调不会先于状态
                     let state = &mut instance.task_run_state;

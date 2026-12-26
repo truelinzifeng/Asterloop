@@ -358,6 +358,8 @@ function handleCallback(
     .getState()
     .applyFarmingCallback(message, details as unknown as FarmingCallbackLike);
 
+  if (message === 'Asterloop.Farming.Progress') return;
+
   // 前置地图导航到达/失败节点跟踪（必须位于 focus 早退之前！因「地图导航-抵达」及各失败节点均含 focus 字段）
   if (typeof details.name === 'string' && details.name) {
     preNavChainCoordinator.handleNodeEvent({

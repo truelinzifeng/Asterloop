@@ -52,7 +52,7 @@ export function FeaturePageShell({
   }, [hasRightSettings]);
 
   return (
-    <div className="mg-page" data-testid={testId} aria-label={title}>
+    <div className={testId === 'farming-page' ? 'mg-page mg-page--farming' : 'mg-page'} data-testid={testId} aria-label={title}>
       <div className="mg-page__body">
         <div
           className={`mg-page__main${mainFlush ? ' mg-page__main--flush' : ''}${mainFlexColumn ? ' mg-page__main--flex' : ''}`}

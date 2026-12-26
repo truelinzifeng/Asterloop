@@ -303,7 +303,7 @@ test('Round 4 battle counter counts only deduplicated post-victory settlements, 
     name: '连续出击_继续',
   });
   assert.equal(state.completedCount, 3, 'late callbacks after terminal event must be rejected');
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 37, false).fullText, '0 / 37 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 37, false).fullText, '3 / 37 场');
 
   // Missing unique dedup token marks unreliable -> displays honest "— / 37 场"
   let active = tracker.attachFarmingProgressTaskId(tracker.beginFarmingProgressRun(37, 'run-u'), 1002);

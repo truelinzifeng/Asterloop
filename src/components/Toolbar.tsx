@@ -1,3 +1,4 @@
+import { stampFarmingRun } from '@/utils/farmingProgressTracker';
 import { getControllerDisplayOptions } from '@/utils/controllerDisplay';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -626,6 +627,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         }
       }
 
+      const farmingRunId = 'run-' + Date.now() + '-' + Math.random().toString(36).slice(2);
       const buildEffectiveOverride = (selectedTask: SelectedTask): string => {
         const raw = generateTaskPipelineOverride(
           selectedTask,
@@ -1324,7 +1326,9 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             const effectiveTask = selectedTask;
             return {
               entry: taskDef.entry,
-              pipeline_override: buildEffectiveOverride(effectiveTask),
+              pipeline_override: isPersonalMode && [FARMING_TASK_NAME, FINALE_TASK_NAME].includes(selectedTask.taskName)
+                ? stampFarmingRun(buildEffectiveOverride(effectiveTask), farmingRunId)
+                : buildEffectiveOverride(effectiveTask),
               selected_task_id: selectedTask.id,
               task_name: taskDef.name,
               options: buildTaskOptionSummary(
@@ -1404,15 +1408,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           ? useAppStore.getState().farmingProgress
           : null;
         if (farmingRunnable) {
-          const {appleType,useTeapot}=readFarmingState(farmingRunnable.selectedTask);
-          const rawCount = farmingRunnable.selectedTask.optionValues?.[FARMING_OPT.BATTLE_COUNT];
-          const parsedCount =
-            rawCount?.type === 'input'
-              ? Number.parseInt(String(rawCount.values.battle_count ?? '1'), 10)
-              : 1;
-          useAppStore
-            .getState()
-            .beginFarmingProgress(Number.isFinite(parsedCount) && parsedCount >= 1 ? parsedCount : 1,undefined,{appleType,useTeapot});
+          const {appleType,useTeapot,battleCount}=readFarmingState(farmingRunnable.selectedTask);
+          useAppStore.getState().beginFarmingProgress(Number(battleCount), farmingRunId, {
+            appleType, useTeapot, taskName: farmingRunnable.taskName,
+          });
         }
 
         // 若本次为前置地图导航串联，先登记本次 runToken（仅投递导航任务，不投递目标任务）；

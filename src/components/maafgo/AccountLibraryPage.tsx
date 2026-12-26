@@ -50,7 +50,7 @@ function Library({ region }: { region: GameDataRegion }) {
   useEffect(() => {
     if (!desktop) return;
     void accountTools('read')
-      .then(setTools)
+      .then(paths => { setTools(paths); if (!paths.script) setSettings(true); })
       .catch(() => setMessage(t('account.toolError')));
     void loadBattleCatalog(region).then(setCatalog);
   }, [desktop, region, t]);

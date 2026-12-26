@@ -52,7 +52,7 @@ import {
   type UnifiedBondNineAction,
   type UnifiedBondTenPlusAction,
 } from '@/services/maafgoFarmingService';
-import { formatFarmingProgressDisplay } from '@/utils/farmingProgressTracker';
+import { farmingMetrics, formatFarmingProgressDisplay } from '@/utils/farmingProgressTracker';
 import { getCachedBugReportSnapshot, subscribeBugReportState } from '@/services/bugReportService';
 import type { OptionValue } from '@/types/interface';
 import { OptionEditor, TaskOptionDraft } from '@/components/OptionEditor';
@@ -83,6 +83,12 @@ function formatModifiedTime(ms: number): string {
   return `${mm}-${dd} ${hh}:${mi}`;
 }
 
+function formatDuration(seconds: number) {
+  const pad = (n:number) => String(n).padStart(2,'0');
+  return (seconds >= 3600 ? Math.floor(seconds/3600) + ':' : '') +
+    pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
+}
+
 export function FarmingPage() {
   const instance = useAppStore((s) => s.getActiveInstance());
   const projectInterface = useAppStore((s) => s.projectInterface);
@@ -92,6 +98,9 @@ export function FarmingPage() {
   const farmingConfirmOpen = useAppStore((s) => s.farmingConfirmOpen);
   const setFarmingConfirmOpen = useAppStore((s) => s.setFarmingConfirmOpen);
   const setBattleEditorDirty = useAppStore((s) => s.setBattleEditorDirty);
+  const farmingRunning = useAppStore(s =>
+    !s.runningFeaturePage || s.runningFeaturePage === 'farming' || s.runningFeatureKey === FINALE_TASK_NAME,
+  );
   const farmingProgress = useAppStore((s) => s.farmingProgress);
   const [activeStageLabel, setActiveStageLabel] = useState<string | null>(
     () => getCachedBugReportSnapshot().activeStageLabel ?? null,
@@ -408,12 +417,20 @@ export function FarmingPage() {
     setFarmingConfirmOpen(true);
   };
 
-  const supplies = (isRunning && !farmingProgress.ended && farmingProgress.supplies) || state;
+  const sameMode = !farmingProgress.supplies?.taskName || farmingProgress.supplies.taskName === farmingTask.taskName;
+  const tracking = isRunning && farmingRunning && !!farmingProgress.runId && !farmingProgress.ended;
+  const supplies = (tracking && farmingProgress.supplies) || state;
+  const stats = farmingMetrics(farmingProgress);
+  const finished = !!farmingProgress.runId && !tracking && (!isRunning || farmingProgress.ended);
+  const previous = finished && (!sameMode || farmingProgress.targetCount !== Number(state.battleCount));
+  const stage = activeStageLabel || t('runProgress.' + (stats.left === 0 ? 'finished' : farmingProgress.phase ?? 'preparing'),
+    {count: (farmingProgress.completedCount ?? 0) + 1});
+
   const configuredTotal = Number.parseInt(state.battleCount.trim(), 10);
   const progressDisplay = formatFarmingProgressDisplay(
     farmingProgress,
     Number.isFinite(configuredTotal) && configuredTotal >= 1 ? configuredTotal : 1,
-    isRunning,
+    tracking,
   );
 
   const bondPolicy = state.bondPolicy;
@@ -963,7 +980,7 @@ export function FarmingPage() {
       onClose={handleCloseEditor}
     />
   ) : (
-    <div className="flex flex-col flex-1 min-h-0 gap-3 overflow-y-auto max-w-[960px] w-full">
+    <div className="mg-farming-stack flex flex-col gap-3 max-w-[960px] w-full">
       {/* 当前方案卡（含一行 6 槽位小队预览：前三后三 + 助战标记 + 礼装 + 御主礼装） */}
       <div className="mg-card px-4 py-3.5 space-y-3 shrink-0" data-testid="active-scheme-card">
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1086,7 +1103,7 @@ export function FarmingPage() {
           {queueOpen && (
             <>
               <div
-                className="mg-seg mg-seg--cols-2 max-w-[320px] w-full"
+                className="mg-seg mg-seg--full mg-seg--cols-2 max-w-[320px] w-full"
                 role="radiogroup"
                 aria-label="备选换上场名单来源"
               >
@@ -1764,13 +1781,34 @@ export function FarmingPage() {
   const footer = (
     <>
       <div className="flex items-center gap-5 flex-wrap min-w-0">
-        {/* 1. 场数：0 / 37 场（待机可直接编辑右侧总数，运行中显示实际完成场次并锁定总数） */}
+        {/* 已结束的临时目标与下轮输入分开显示。 */}
+        {tracking ? (
+          <div className="mg-live-progress" data-testid="footer-battle-counter">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold whitespace-nowrap">
+                <span data-testid="footer-completed-count" key={progressDisplay.completedText}
+                  className={farmingProgress.completedCount ? 'mg-win-count' : ''}>{progressDisplay.completedText}</span>
+                <span className="text-text-muted"> / </span>
+                <span data-testid="footer-battle-count">{progressDisplay.totalCount}</span> {t('runProgress.unit')}
+              </span>
+              <span data-testid="footer-running-stage" className="mg-live-phase truncate" title={stage}>{stage}</span>
+            </div>
+            <progress max={progressDisplay.totalCount} value={farmingProgress.completedCount ?? undefined}
+              aria-label={t('runProgress.label')} />
+            <div className="flex flex-wrap gap-x-3 justify-between text-xs text-text-secondary">
+              <span>{farmingProgress.reliable ? t('runProgress.remaining',stats) : '—'}</span>
+              {stats.seconds != null && <span>{t('runProgress.timing', {
+                mean: formatDuration(stats.seconds), eta: formatDuration(stats.eta ?? 0),
+              })}</span>}
+            </div>
+          </div>
+        ) : (
         <div className="flex items-center gap-2" data-testid="footer-battle-counter">
           <span
             className="text-[16px] font-semibold tabular-nums text-text-primary min-w-[26px] text-right leading-none"
             data-testid="footer-completed-count"
           >
-            {progressDisplay.completedText}
+            {previous ? '0' : progressDisplay.completedText}
           </span>
           <span className="text-[15px] text-text-muted leading-none">/</span>
           <input
@@ -1778,7 +1816,7 @@ export function FarmingPage() {
             inputMode="numeric"
             data-testid="footer-battle-count"
             disabled={isRunning}
-            value={isRunning ? String(progressDisplay.totalCount) : state.battleCount}
+            value={state.battleCount}
             onChange={(e) =>
               setInput(
                 FARMING_OPT.BATTLE_COUNT,
@@ -1790,16 +1828,11 @@ export function FarmingPage() {
             className="mg-input w-16 text-center font-semibold tabular-nums"
           />
           <span className="text-[15px] font-medium text-text-secondary leading-none">场</span>
-          {isRunning && activeStageLabel && (
-            <span
-              data-testid="footer-running-stage"
-              className="ml-1.5 px-2 py-0.5 rounded-full text-[11.5px] font-medium bg-accent/12 text-accent truncate max-w-[168px]"
-              title={activeStageLabel}
-            >
-              {activeStageLabel}
-            </span>
-          )}
+          {previous && <span className="text-xs text-text-muted tabular-nums">
+            {t('runProgress.previous', { done: farmingProgress.completedCount ?? '—', total: farmingProgress.targetCount })}
+          </span>}
         </div>
+        )}
 
         <span className="h-6 w-px bg-border/80 hidden sm:inline-block" aria-hidden="true" />
 
@@ -1871,7 +1904,6 @@ export function FarmingPage() {
         hideHeader
         hideFooter={Boolean(editingTarget)}
         mainFlush={Boolean(editingTarget)}
-        mainFlexColumn={!editingTarget}
         footer={footer}
         testId="farming-page"
       />

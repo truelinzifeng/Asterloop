@@ -4,8 +4,7 @@
  * 规则：
  * 1. 优先消费 `auto_battle_repeat_action.py` 在每场确认胜利（含停在羁绊达成画面）后立即发出的
  *    `focus.asterloop_farming_progress` 结构化进度事件（携带 `root_task_id`、`battle`、`completed`、`target`、`reason`）：
- *    - 通过 `root_task_id === activeTaskId` 精确归属到本轮顶层任务，彻底解决 `Context::run_task`
- *      子任务分配新 `task_id` 导致进度回调被误丢弃的问题；
+ *    - 新版 Agent 通过独立管道记录携带本轮 run_id，旧版 focus 按 root_task_id 归属顶层任务。
  *    - 按 `(runId, root_task_id, battle, completed)` 严格去重，单调递增且不超过目标场数；
  *    - 战败、撤退、进本重试、仓满卖种火与返回、截图、喂梦火、换人均不额外计次或清零；
  * 2. 兼容回退路径（未收到权威进度事件时的直接节点回放/旧测试）：
@@ -17,6 +16,8 @@
 
 export interface AuthoritativeFarmingProgressPayload {
   root_task_id?: number;
+  run_id?: string;
+  elapsed_ms?: number;
   battle?: number;
   completed?: number;
   target?: number;
@@ -33,6 +34,7 @@ export interface FarmingCallbackLike {
   reason?: string;
   entry?: string;
   node_details?: {
+    focus?: FarmingCallbackLike['focus'];
     name?: string;
     node_id?: number;
   };
@@ -48,7 +50,14 @@ export interface BufferedFarmingEvent {
 }
 
 export interface FarmingProgressState {
-  supplies?: {appleType: import('@/services/maafgoFarmingService').AppleCaseName; useTeapot:boolean};
+  phase?: 'preparing' | 'battle' | 'inventory' | 'rotation' | 'settlement';
+  intervals?: number[];
+  lastWinMs?: number;
+  supplies?: {
+    taskName?: string;
+    appleType: import('@/services/maafgoFarmingService').AppleCaseName;
+    useTeapot: boolean;
+  };
   runId: string | null;
   targetCount: number | null;
   completedCount: number | null;
@@ -156,13 +165,68 @@ function isTaskTerminalMessage(
   return null;
 }
 
-function extractAuthoritativeProgress(
-  details: FarmingCallbackLike,
-): AuthoritativeFarmingProgressPayload | null {
-  const payload = details?.focus?.asterloop_farming_progress;
-  if (!payload || typeof payload !== 'object') return null;
-  if (typeof payload.completed !== 'number' || !Number.isFinite(payload.completed)) return null;
-  return payload;
+// Only stamp an existing, sanitized repeat node. Preserve the final merged attach.
+export function stampFarmingRun(raw: string, runId: string): string {
+  const pipeline = JSON.parse(raw);
+  const last = Array.isArray(pipeline) ? pipeline[pipeline.length - 1] : pipeline;
+  const node = last?.['原生自动战斗_多次入口'];
+  if (!node?.attach) return raw;
+  node.attach.asterloop_run_id = runId;
+  return JSON.stringify(pipeline);
+}
+
+function extractAuthoritativeProgress(details: FarmingCallbackLike) {
+  const raw =
+    details.focus?.asterloop_farming_progress ??
+    details.node_details?.focus?.asterloop_farming_progress;
+  if (!raw || typeof raw !== 'object') return null;
+  const completed = Number(raw.completed);
+  const root = Number(raw.root_task_id);
+  if (
+    !Number.isSafeInteger(completed) ||
+    completed < 0 ||
+    raw.completed == null ||
+    !Number.isSafeInteger(root) ||
+    root <= 0
+  )
+    return null;
+  return { ...raw, completed, root_task_id: root };
+}
+
+export function farmingMetrics(state: FarmingProgressState) {
+  const target = state.targetCount ?? 0;
+  const done = state.completedCount ?? 0;
+  const left = Math.max(0, target - done);
+  const times = state.intervals ?? [];
+  const mean = times.length ? times.reduce((a, b) => a + b, 0) / times.length : null;
+  return {
+    left,
+    percent: target ? Math.min(100, Math.floor((done * 100) / target)) : 0,
+    seconds: mean == null ? null : Math.max(1, Math.round(mean / 1000)),
+    eta: mean == null ? null : Math.round((mean * left) / 1000),
+  };
+}
+
+function winTimes(state: FarmingProgressState, count: number, elapsed?: number) {
+  const now = Date.now();
+  const times = state.intervals ?? [];
+  if (count <= (state.completedCount ?? 0)) return {};
+  const ms = elapsed ?? (state.lastWinMs == null ? 0 : now - state.lastWinMs);
+  const median = [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)];
+  const valid =
+    count === (state.completedCount ?? 0) + 1 &&
+    ms > 0 &&
+    ms <= 1800000 &&
+    (median == null || ms <= median * 3);
+  return { lastWinMs: now, intervals: valid ? [...times.slice(-4), ms] : times };
+}
+
+function phaseFor(name: string): FarmingProgressState['phase'] {
+  if (/羁绊换人|调整编队/.test(name)) return 'rotation';
+  if (/仓满整理|整理礼物盒|贩卖种火/.test(name)) return 'inventory';
+  if (/结算|作战成功/.test(name)) return 'settlement';
+  if (/执行原生自动战斗|原生自动战斗入口|战斗主界面已出现/.test(name)) return 'battle';
+  if (/执行进本|选择助战|连续出击_继续/.test(name)) return 'preparing';
 }
 
 function resolveNodeName(details: FarmingCallbackLike): string {
@@ -175,10 +239,7 @@ function resolveNodeName(details: FarmingCallbackLike): string {
   return '';
 }
 
-export function beginFarmingProgressRun(
-  targetCount: number,
-  runId?: string,
-): FarmingProgressState {
+export function beginFarmingProgressRun(targetCount: number, runId?: string): FarmingProgressState {
   const safeTarget = Number.isFinite(targetCount) && targetCount >= 1 ? Math.floor(targetCount) : 1;
   return {
     runId: runId ?? `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -211,7 +272,7 @@ function applySingleBoundEvent(
   message: string,
   details: FarmingCallbackLike,
 ): FarmingProgressState {
-  if (!state.runId || state.ended) return state;
+  if (!state.runId) return state;
 
   // 若事件显式带 run_id，必须与当前轮次一致
   if (details.run_id && details.run_id !== state.runId) {
@@ -220,18 +281,23 @@ function applySingleBoundEvent(
 
   // 0. 优先消费执行端权威累计胜场回调（携带 root_task_id，不受 Context::run_task 子 task_id 影响）
   const auth = extractAuthoritativeProgress(details);
+  // The agent stream can arrive just after the terminal callback. Only this run's
+  // explicitly stamped cumulative record may correct its final count.
+  const sameRun = auth?.run_id === state.runId;
+  if (state.ended && (!sameRun || message !== 'Asterloop.Farming.Progress')) return state;
   if (auth) {
-    if (
-      state.activeTaskId !== null &&
-      typeof auth.root_task_id === 'number' &&
-      auth.root_task_id !== state.activeTaskId
-    ) {
-      return state;
+    if (auth.run_id && !sameRun) return state;
+    if (!sameRun && auth.root_task_id !== state.activeTaskId) return state;
+    if (auth.reason === 'preparing' || auth.reason === 'inventory') {
+      if (state.ended || auth.completed < (state.completedCount ?? 0)) return state;
+      return { ...state, phase: auth.reason, authoritativeProgressSeen: true };
     }
-    const completed = Math.max(0, Math.floor(auth.completed ?? 0));
-    const battleSeq = typeof auth.battle === 'number' && Number.isFinite(auth.battle)
-      ? Math.floor(auth.battle)
-      : completed;
+    const completed = auth.completed;
+    if (completed < (state.completedCount ?? 0)) return state;
+    const battleSeq =
+      typeof auth.battle === 'number' && Number.isFinite(auth.battle)
+        ? Math.floor(auth.battle)
+        : completed;
     const rootKey = auth.root_task_id ?? state.activeTaskId ?? 'r';
     const dedupKey = `auth:${state.runId}:${rootKey}:b${battleSeq}:c${completed}`;
     if (state.countedKeys.includes(dedupKey)) {
@@ -247,6 +313,8 @@ function applySingleBoundEvent(
     );
     return {
       ...state,
+      ...winTimes(state, clampedCompleted, auth.elapsed_ms),
+      phase: 'settlement',
       targetCount: effectiveTarget ?? state.targetCount,
       completedCount: clampedCompleted,
       reliable: true,
@@ -260,14 +328,15 @@ function applySingleBoundEvent(
   // 1. 任务终态：仅由外层顶层 activeTaskId 触发，子任务（Context::run_task）终态绝不提前锁死外层轮次
   const terminal = isTaskTerminalMessage(message, details);
   if (terminal) {
-    if (
-      state.activeTaskId !== null &&
-      details.task_id !== undefined &&
-      details.task_id !== state.activeTaskId
-    ) {
+    if (state.activeTaskId !== null && details.task_id !== state.activeTaskId) {
       return state;
     }
-    if (terminal === 'succeeded' && state.reliable && (state.completedCount ?? 0) === 0) {
+    if (
+      !state.authoritativeProgressSeen &&
+      terminal === 'succeeded' &&
+      state.reliable &&
+      (state.completedCount ?? 0) === 0
+    ) {
       return {
         ...state,
         ended: true,
@@ -281,9 +350,19 @@ function applySingleBoundEvent(
     };
   }
 
-  // 一旦本轮已进入权威进度路径，不再用旧节点名猜测重复计次
   if (state.authoritativeProgressSeen) {
-    return state;
+    if (
+      details.task_id != null &&
+      state.activeTaskId != null &&
+      details.task_id < state.activeTaskId
+    )
+      return state;
+    const phase = /^(Node\.(PipelineNode|Action)\.Starting|Node\.PipelineNode\.Succeeded)$/.test(
+      message,
+    )
+      ? phaseFor(resolveNodeName(details))
+      : undefined;
+    return phase && phase !== state.phase ? { ...state, phase } : state;
   }
 
   // 兼容旧/直接回放：若 task_id 与 activeTaskId 一致，或为本轮运行中 Context::run_task 派生的递增子 task_id
@@ -405,6 +484,7 @@ function applySingleBoundEvent(
 
   return {
     ...nextState,
+    ...winTimes(state, nextCompleted ?? 0),
     completedCount: nextCompleted,
     countedKeys: [...nextState.countedKeys, dedupKey],
     battleCountedInCurrentBattle: isContinuousExit ? false : true,
@@ -426,7 +506,7 @@ export function attachFarmingProgressTaskId(
   for (const ev of state.earlyBuffer) {
     const auth = extractAuthoritativeProgress(ev.details);
     if (auth) {
-      if (typeof auth.root_task_id === 'number' && auth.root_task_id !== maaTaskId) {
+      if (auth.run_id !== state.runId && auth.root_task_id !== maaTaskId) {
         continue;
       }
       next = applySingleBoundEvent(next, ev.message, ev.details);
@@ -449,7 +529,7 @@ export function applyFarmingProgressCallback(
   message: string,
   details: FarmingCallbackLike,
 ): FarmingProgressState {
-  if (!state.runId || state.ended) return state;
+  if (!state.runId) return state;
 
   if (state.activeTaskId === null) {
     if (details.run_id && details.run_id !== state.runId) {
@@ -475,7 +555,7 @@ export function formatFarmingProgressDisplay(
 ): { completedText: string; totalCount: number; fullText: string } {
   const safeFallback =
     Number.isFinite(fallbackTarget) && fallbackTarget >= 1 ? Math.floor(fallbackTarget) : 1;
-  if (!isRunning || !state.runId) {
+  if (!state.runId || (!isRunning && (state.targetCount !== safeFallback || !state.reliable))) {
     return {
       completedText: '0',
       totalCount: safeFallback,

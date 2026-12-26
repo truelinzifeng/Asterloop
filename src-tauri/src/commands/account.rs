@@ -32,6 +32,30 @@ fn read_tools(app: &AppHandle) -> Result<Tools, &'static str> {
     serde_json::from_slice(&fs::read(path).map_err(|_| "storage")?).map_err(|_| "storage")
 }
 
+fn defaults(app: &AppHandle, mut tools: Tools) -> Result<Tools, &'static str> {
+    if tools.script.is_none() {
+        let portable = super::utils::get_exe_directory()
+            .map_err(|_| "runtime")?
+            .join("tools/capture/start.cmd");
+        if script_ok(&portable) {
+            tools.script = Some(portable);
+        }
+    }
+    if tools.directory.is_none() {
+        let out = app
+            .path()
+            .local_data_dir()
+            .map_err(|_| "storage")?
+            .join("Asterloop/capture");
+        if !local(&out) || synced(&out) {
+            return Err("directory");
+        }
+        fs::create_dir_all(&out).map_err(|_| "directory")?;
+        tools.directory = Some(out);
+    }
+    Ok(tools)
+}
+
 fn local(path: &Path) -> bool {
     path.is_absolute()
         && !path.to_string_lossy().starts_with(r"\\")
@@ -50,8 +74,18 @@ fn script_ok(path: &Path) -> bool {
 }
 
 fn synced(path: &Path) -> bool {
-    path.ancestors()
-        .any(|p| p.join(".stfolder").exists() || p.join(".stignore").exists())
+    path.ancestors().any(|p| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if p.symlink_metadata()
+                .is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+            {
+                return true;
+            }
+        }
+        p.is_symlink() || p.join(".stfolder").exists() || p.join(".stignore").exists()
+    })
 }
 
 // A WebView cannot supply a command, arguments, executable path or shell expression.
@@ -66,15 +100,33 @@ pub async fn account_tools(
     }
     let mut tools = read_tools(&app)?;
     match action.as_str() {
-        "read" => return Ok(tools),
+        "read" => return defaults(&app, tools),
         "launch" => {
+            let tools = defaults(&app, tools)?;
+            let out = tools
+                .directory
+                .as_ref()
+                .filter(|p| local(p) && p.is_dir() && !synced(p))
+                .ok_or("directory")?;
             let path = tools
                 .script
                 .as_ref()
                 .filter(|p| script_ok(p))
                 .ok_or("script")?;
             let mut command = Command::new(path);
-            command.current_dir(path.parent().ok_or("script")?);
+            let bundled = super::utils::get_exe_directory()
+                .map_err(|_| "runtime")?
+                .join("tools/capture/start.cmd");
+            let cwd = if path == &bundled {
+                out.as_path()
+            } else {
+                let dir = path.parent().ok_or("script")?;
+                if synced(dir) || dir.starts_with(bundled.ancestors().nth(3).ok_or("script")?) {
+                    return Err("directory");
+                }
+                dir
+            };
+            command.current_dir(cwd).env("ASTERLOOP_CAPTURE_DIR", out);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -93,7 +145,7 @@ pub async fn account_tools(
                 .add_filter("Windows", &["cmd", "bat", "exe"])
                 .blocking_pick_file()
             else {
-                return Ok(tools);
+                return defaults(&app, tools);
             };
             let path = file.into_path().map_err(|_| "script")?;
             if !script_ok(&path) {
@@ -103,7 +155,7 @@ pub async fn account_tools(
         }
         "directory" => {
             let Some(folder) = app.dialog().file().blocking_pick_folder() else {
-                return Ok(tools);
+                return defaults(&app, tools);
             };
             let path = folder.into_path().map_err(|_| "directory")?;
             if !local(&path) || !path.is_dir() || synced(&path) {
@@ -117,7 +169,7 @@ pub async fn account_tools(
     let file = settings(&app)?;
     fs::create_dir_all(file.parent().ok_or("storage")?).map_err(|_| "storage")?;
     fs::write(file, serde_json::to_vec(&tools).map_err(|_| "storage")?).map_err(|_| "storage")?;
-    Ok(tools)
+    defaults(&app, tools)
 }
 
 fn capture(path: &Path) -> bool {
@@ -134,7 +186,9 @@ fn capture(path: &Path) -> bool {
 }
 
 fn latest(app: &AppHandle) -> Result<PathBuf, &'static str> {
-    let dir = read_tools(app)?.directory.ok_or("directory")?;
+    let dir = defaults(app, read_tools(app)?)?
+        .directory
+        .ok_or("directory")?;
     if !local(&dir) || synced(&dir) {
         return Err("directory");
     }

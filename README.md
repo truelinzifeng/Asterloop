@@ -7,14 +7,17 @@
 <p align="center">面向 FGO 日常周回、终章柱子战与账号管理的 Windows 个人工作台</p>
 
 <p align="center">
-  <a href="https://github.com/truelinzifeng/Asterloop/releases/download/v1.4.0/Asterloop-v1.4.0-win-x86_64-portable.zip">下载 v1.4.0 · Windows x64 便携版</a> ·
-  <a href="https://github.com/truelinzifeng/Asterloop/releases/tag/v1.4.0">更新日志与签名文件</a> ·
+  <a href="https://github.com/truelinzifeng/Asterloop/releases/download/v1.5.0/Asterloop-v1.5.0-win-x86_64-portable.zip">下载 v1.5.0 · Windows x64 便携版</a> ·
+  <a href="https://github.com/truelinzifeng/Asterloop/releases/tag/v1.5.0">更新日志与签名文件</a> ·
   <a href="./NOTICE.md">上游归属</a>
 </p>
 
 解压后运行 `Asterloop.exe`。手动升级时请先退出旧程序，备份并保留 `config/` 和 `debug/`，将压缩包内 `Asterloop/` 的内容覆盖到原程序所在目录。星回也可通过左下角铃铛检查更新，校验发布签名和文件完整性。
 
 ## 重复刷取
+
+**运行进度**随真实胜场更新。底栏显示已完成场数、百分比、剩余场数和当前阶段。首胜后按最近最多五次有效间隔估算平均用时与剩余时间，跳过仓满整理和异常长间隔。战败、撤退与进本重试不计场，胜利后停在羁绊画面仍计入。切页保留进度，结束后定格，新一轮启动才归零。
+
 
 选好本地编队方案，核对游戏内队伍，再从底栏设置场数、苹果和茶壶。中栏展示六个号位的规则标记和有序候补队列，右栏依次放置周回模式、羁绊处理和常规战斗设置。
 
@@ -30,7 +33,9 @@
 
 ## 我的账号库
 
-在左栏第四项选择或拖入完整的 `toplogin`、`.json` 或 `.txt` 文件，支持明文 JSON 和 URL 转义的 Base64。也可配置可信的本机外部脚本与输出目录，启动工具后按需导入最新文件。星回不内置抓包代理。
+在左栏第四项选择或拖入完整的 `toplogin`、`.json` 或 `.txt` 文件，支持明文 JSON 和 URL 转义的 Base64。星回不内置抓包代理。
+
+**本地抓包助手**随包放在 `tools/capture/`。默认输出目录为 `%LOCALAPPDATA%\Asterloop\capture`。将可信的外部 Chaldea 工具放在该目录的 `Chaldea/` 子目录中，入口命名为 `start.cmd`，即可通过助手启动。使用 MuMu 12 导出后，在账号库导入最新文件。也可改选其他脚本和输出目录。第三方工具需单独安装，实际输出位置请在工具内设到同步目录之外。
 
 - **从者**可按名称、职介、星级筛选，查看等级、宝具、羁绊和可选的主动技能。**素材**可按名称、分类查找或按数量排序。
 - **换人选将**支持「仅看已持有」「隐藏已满羁绊」及羁绊升降序。尚未导入时仍可使用完整图鉴。

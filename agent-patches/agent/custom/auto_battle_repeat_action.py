@@ -11,6 +11,7 @@
      解决 `Context::run_task` 子任务 `task_id` 与外层 `activeTaskId` 不一致导致底栏场次不动的问题。
 """
 import json
+import time
 import html
 import os
 import sys
@@ -80,8 +81,22 @@ _DEFAULT_RESET_HIT_NODES = [
 ]
 
 
-def _emit_farming_progress(context: Context, root: int, battle: int, completed: int, target: int, reason: str) -> None:
-    """向前端发出本轮权威累计胜场回调（不写入用户日志面板，不阻塞流水线）。"""
+def _emit_farming_progress(context: Context, root: int, battle: int, completed: int, target: int,
+                           reason: str, run_id="", elapsed_ms=None) -> None:
+    """The agent pipe also works after StopTask, when no more nodes can run."""
+    payload = dict(root_task_id=int(root), battle=int(battle), completed=int(completed),
+                   target=int(target), reason=reason)
+    if run_id:
+        payload["run_id"] = run_id
+        if elapsed_ms is not None:
+            payload["elapsed_ms"] = elapsed_ms
+        try:
+            frame = "ASTERLOOP_PROGRESS " + json.dumps(payload, separators=(",", ":")) + "\n"
+            os.write(2, frame.encode("ascii"))
+            return
+        except (OSError, ValueError):
+            pass
+    # Compatibility with old callers and environments without a redirected agent stream.
     try:
         context.run_task(
             _NODE_PROGRESS_EMIT,
@@ -92,15 +107,7 @@ def _emit_farming_progress(context: Context, root: int, battle: int, completed: 
                     "post_delay": 0,
                     "next": [],
                     "on_error": [],
-                    "focus": {
-                        "asterloop_farming_progress": {
-                            "root_task_id": int(root),
-                            "battle": int(battle),
-                            "completed": int(completed),
-                            "target": int(target),
-                            "reason": str(reason),
-                        }
-                    },
+                    "focus": {"asterloop_farming_progress": payload},
                 }
             },
         )
@@ -219,7 +226,19 @@ class AutoBattleRepeatAction(CustomAction):
                 "结算推进_点击右上角_继续": {"post_delay": 350},
             })
 
+        run_id = attach.get("asterloop_run_id", "") if same_quest else ""
         success_count = 0
+        previous_win = time.monotonic()
+        interrupted = False
+
+        def report_win(reason):
+            nonlocal success_count, previous_win, interrupted
+            now = time.monotonic()
+            elapsed = 0 if interrupted else max(1, round((now - previous_win) * 1000))
+            success_count += 1
+            _emit_farming_progress(context, root, current, success_count, battle_count, reason, run_id, elapsed)
+            previous_win, interrupted = now, False
+
         last_refresh_at = 0
         last_error = ""
 
@@ -272,6 +291,9 @@ class AutoBattleRepeatAction(CustomAction):
                     f"试炼第 {current}/{battle_count} 场，使用内置方案「{preset.stem}」。"
                 )
             defeat_before = _defeat_hit_total(context)
+            fought_before = context.get_hit_count("执行原生自动战斗")
+            if run_id:
+                _emit_farming_progress(context, root, current, success_count, battle_count, "preparing", run_id)
             try:
                 rotation = bond_stops.rotation(root)
                 support_entry = _NODE_CONTINUOUS_ENTRY
@@ -323,11 +345,10 @@ class AutoBattleRepeatAction(CustomAction):
                 battle_actually_won = (
                     latched_stop.reason in BOND_GOAL_REASONS
                     and not defeated_this_battle
-                    and context.get_hit_count("执行原生自动战斗") > 0
+                    and context.get_hit_count("执行原生自动战斗") > fought_before
                 )
                 if battle_actually_won:
-                    success_count += 1
-                    _emit_farming_progress(context, root, current, success_count, battle_count, "bond_stop")
+                    report_win("bond_stop")
                     mfaalog.info(
                         f"[auto_battle_repeat] Battle {current}/{battle_count} 胜利并在羁绊画面停止 "
                         f"(累计 {success_count})"
@@ -338,8 +359,7 @@ class AutoBattleRepeatAction(CustomAction):
                                 if context.get_hit_count(node) > 0), None)
             if refill_stop:
                 if context.get_hit_count("连续出击_继续") > continued and not defeated_this_battle:
-                    success_count += 1
-                    _emit_farming_progress(context, root, current, success_count, battle_count, "victory")
+                    report_win("victory")
                 last_error = refill_stop
                 mfaalog.warning(f"[auto_battle_repeat] {refill_stop}，停止周回")
                 break
@@ -348,8 +368,7 @@ class AutoBattleRepeatAction(CustomAction):
                 "执行战斗结束_连续出击继续", "执行战斗结束_不回主界面"))
             if check_inventory and not cleanup and context.get_hit_count(_INVENTORY_STOP) == 1:
                 if settled and not defeated_this_battle:
-                    success_count += 1
-                    _emit_farming_progress(context, root, current, success_count, battle_count, "victory")
+                    report_win("victory")
                 context.override_pipeline({"bbc弹窗信息输出": {"focus": {
                     "Node.Recognition.Starting": "从者背包已满，本次周回提前结束。"
                 }}})
@@ -402,13 +421,15 @@ class AutoBattleRepeatAction(CustomAction):
                 mfaalog.warning(f"[auto_battle_repeat] {last_error}")
                 break
             if not retry_entry:
-                success_count += 1
-                _emit_farming_progress(context, root, current, success_count, battle_count, "victory")
+                report_win("victory")
                 mfaalog.info(
                     f"[auto_battle_repeat] Battle {current}/{battle_count} 成功 "
                     f"(累计 {success_count})"
                 )
             if resumed:
+                interrupted = True
+                if run_id:
+                    _emit_farming_progress(context, root, current, success_count, battle_count, "inventory", run_id)
                 if not finale_inventory.recover(context):
                     last_error = "仓满处理未完成，请按上方提示处理后重试。"
                     break
