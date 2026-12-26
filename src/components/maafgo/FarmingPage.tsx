@@ -794,6 +794,7 @@ export function FarmingPage() {
     nextRotSource: 'inherit' | 'custom',
   ) => {
     setSelect(FARMING_OPT.BOND_TEN_PLUS_ACTION, nextTenAction);
+    setCheckbox(FARMING_OPT.BOND_TEN_PLUS_SLOTS, nextTenSlots.map((n) => `slot${n}`));
     setInput(FARMING_OPT.BOND_TEN_PLUS_LEVELS, 'ten_plus_levels', nextTenLevels.join(','));
     setSelect(FARMING_OPT.BOND_NINE_ACTION, nextNineAction);
     setCheckbox(
@@ -840,14 +841,8 @@ export function FarmingPage() {
           ...(nextTenAction === 'rotate' ? nextTenLevels : []),
         ]),
       ).sort((a, b) => a - b);
-      const rotSlots = Array.from(
-        new Set<number>([
-          ...(nextTenAction === 'rotate' ? nextTenSlots : []),
-          ...(nextNineAction === 'rotate' ? nextNineSlots : []),
-        ]),
-      )
-        .filter((s) => s >= 4 && s <= 6)
-        .sort((a, b) => a - b);
+      // 旧键仅用于兼容单条规则，不能从并集反推用户授权。
+      const rotSlots = nextTenAction === 'rotate' ? nextTenSlots : nextNineSlots;
       setCheckbox(FARMING_OPT.BOND_ROTATION_TRIGGERS, triggers);
       setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', levels.join(','));
       setCheckbox(

@@ -18,6 +18,7 @@ import time
 
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
+from maa.custom_recognition import CustomRecognition
 
 import mfaalog
 
@@ -488,6 +489,24 @@ def _clean(context, step):
     )
 
 
+@AgentServer.custom_recognition("asterloop_return_target")
+class ReturnTarget(CustomRecognition):
+    def analyze(self, context, argv):
+        # 使用同一帧的目标行与上次执行标记。上游模板两者纵向偏移约 83px。
+        target = context.run_recognition("终章-目标行", argv.image)
+        if not target or not target.hit or not target.box:
+            return None
+        marker = context.run_recognition("终章-上次执行标记", argv.image)
+        if marker is None:
+            return None
+        if marker.hit and (not marker.box or abs(target.box.y - marker.box.y - 83) > 30):
+            # 不能让下一帧标记消失时再次匹配并点击。
+            mfaalog.error("上次执行标记与指定副本冲突，已停止选关，请核对副本顺序。")
+            context.tasker.post_stop()
+            return None
+        return CustomRecognition.AnalyzeResult(box=target.box, detail="return_target_checked")
+
+
 def recover(context):
     """每个已选操作至多一次。以重新到达原关卡助战页确认腾出了空间。"""
     try:
@@ -509,7 +528,7 @@ def recover(context):
         for step in steps:
             _clean(ctx, step)
             _reset(ctx, *_HOME, *_NAVIGATION, CLOSE, HANDOFF)
-            mfaalog.progress("正在返回终章原地点，优先进入「上次执行」的副本，未找到时按配置选关。")
+            mfaalog.progress("正在返回终章原地点，按配置选关并核对可见的上次执行标记。")
             _emit_stage(
                 ctx,
                 "回关",
@@ -519,7 +538,15 @@ def recover(context):
                 active_label="正在返回关卡",
             )
             t_nav = time.monotonic()
-            restore = {**interrupt_override(), "终章-重进上次执行": {"enabled": True}}
+            restore = {
+                **interrupt_override(),
+                "终章-重进上次执行": {"enabled": False},
+                "终章-进入副本": {"recognition": {"type": "And", "param": {
+                    "all_of": ["主线-列表后退", {"recognition": {"type": "Custom", "param": {
+                        "custom_recognition": "asterloop_return_target",
+                    }}}], "box_index": 1,
+                }}},
+            }
             if _run(ctx, "地图导航", SUPPORT, restore):
                 _emit_stage(
                     ctx,

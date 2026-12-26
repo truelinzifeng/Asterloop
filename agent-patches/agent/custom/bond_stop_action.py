@@ -380,9 +380,12 @@ def _inspect_max(context, token, image, mode, target_column, order):
         action = cfg_rot.ten_plus_action
         # 若指定了 10+ 具体等级筛选（如只对 10 级动作），五栏 MAX 无法区分 10~15，
         # 优先等升级弹窗读取准确等级，不在普通 MAX 栏抢先动作。
-        if cfg_rot.ten_plus_levels and action != "none":
+        mixed_max = action == "rotate" and (cfg_rot.plan.get("maaBondRotation") or {}).get("replaceMax")
+        if cfg_rot.ten_plus_levels and action != "none" and not mixed_max:
             return None
         if action == "stop":
+            if not positions and _defer_partial_stop(root, token, cfg_rot, None):
+                return None
             # 10+ 停止：先留图，立刻停在本张羁绊结算画面
             _save_max_snapshot(context, token, image, positions)
             labels = "、".join(f"{slot}号位" for slot in positions) + "从者" if positions else "结算羁绊栏从者"
@@ -421,6 +424,18 @@ def _slot_mapping(context, target):
             raise ValueError("所选号位本场均为助战或空位，没有可检查的自有从者。请在“检查号位”中勾选本场自有从者所在号位后重试。")
         return order, columns
     return order, result_slot_for_formation(formation, target)
+
+
+def _defer_partial_stop(root, token, rotation, level):
+    slots = rotation.nine_slots if level == 9 else rotation.stop_slots or rotation.ten_plus_slots
+    if set(slots) == set(ALL_SLOTS):
+        return False
+    # 横幅只有等级。下一场编队复核授权号位，末场自然结束，不额外进本。
+    reason = "bond_max" if level is None else "bond_nine" if level == 9 else "bond_level"
+    if not bond_stops.request_rotation(root, token, reason, level=level):
+        bond_stops.start_observation(root, token, time.monotonic())
+        bond_stops.complete_observation(root, token)
+    return True
 
 
 def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, followup=False):
@@ -478,6 +493,8 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
             # ---- A. 刚升到 9 级：不保存 9 级纪念截图 ----
             if hit_level == 9:
                 if cfg_rotation.nine_action == "stop":
+                    if _defer_partial_stop(root, token, cfg_rotation, hit_level):
+                        return True, None
                     return True, _stop(context, token, image, "bond_nine", "有从者羁绊升至9级", level=9)
                 if cfg_rotation.nine_action == "rotate":
                     if rotation is not None:
@@ -497,7 +514,8 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
             if hit_level is not None and 10 <= hit_level <= 15:
                 ten_action = cfg_rotation.ten_plus_action
                 level_filter = set(cfg_rotation.ten_plus_levels)
-                action_applies = (not level_filter) or (hit_level in level_filter)
+                mixed_max = ten_action == "rotate" and (cfg_rotation.plan.get("maaBondRotation") or {}).get("replaceMax")
+                action_applies = (not level_filter) or (hit_level in level_filter) or bool(mixed_max)
 
                 # 无论是否开启额外动作、无论是否命中指定等级筛选、无论是否末场，10–15 级必须先留图
                 _save_achievement_snapshot(
@@ -516,6 +534,8 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
                     return True, None
 
                 if ten_action == "stop":
+                    if _defer_partial_stop(root, token, cfg_rotation, hit_level):
+                        return True, None
                     # 10+ 停止：截图后立刻停在这张羁绊达成画面！严禁点继续、返回详情或进入编队！
                     # 注意：不设 panel_checked 放行，latch 后 native_bond_upgrade_continue 立即返回 None 阻断点击。
                     return True, _stop(

@@ -358,6 +358,11 @@ test('Suite A1: Pillar Battle v2.0.66 supports all 7 non-empty 3★/4★/5★ co
     finaleSell5Confirmed: true,
   });
   const offWire = mergeWireLayers(offPlan.pipelineOverrideRaw);
+  assert.deepEqual(offWire['执行章节导航'].next, ['终章-编队确认', '终章-助战确认']);
+  assert.deepEqual(offWire['执行章节导航'].on_error, []);
+  for (const key of ['终章-地名中心', '终章-第六关滑到底', '终章-目标行', '终章-换行']) {
+    assert.equal(offWire[key], undefined);
+  }
   assert.equal(offWire['终章-仓满整理']?.enabled, false);
   assert.equal(offWire['执行整理礼物盒']?.attach?.sell5, undefined);
 
@@ -769,4 +774,35 @@ test('Suite A6: Expball auto-feed servant/level validation & Pillar Battle Bond 
     type: 'input',
     values: { servant_ids: orderedIds.join(',') },
   });
+});
+
+test('本地方案仅授权 6 号位，确认摘要、下发及安全校验一致', () => {
+  const k = farming.FARMING_OPT;
+  const task: SelectedTask = {
+    id: 'inherited', taskName: farming.FARMING_TASK_NAME, enabled: true,
+    optionValues: {
+      [k.USE_CHALDEA]: { type: 'switch', value: true },
+      [k.CHALDEA_SOURCE]: { type: 'input', values: { chaldea_import_source: 'one.json' } },
+      [k.BOND_ROTATION]: { type: 'select', caseName: 'inherit' },
+    },
+  };
+  const scheme = { ...SAMPLE_SCHEMES[0], filename: 'one.json',
+    bondRotationRaw: { enabled: true, replaceMax: false, replaceLevels: [10],
+      slots: [6], servantIds: [100100, 100200] } };
+  const plan = farming.buildFarmingSubmissionPlan({
+    instance: makeInstance([task]), farmingTask: task, projectInterface: loadMergedV2066Interface(),
+    controllerName: 'ADB', resourceName: '官服', globalOptionValues: {}, schemes: [scheme],
+  });
+  const wire = mergeWireLayers(plan.pipelineOverrideRaw);
+  const attach = wire[farming.FARMING_ENTRY].attach;
+  assert.match(plan.effectiveBondTenPlusText, /6 号位/);
+  assert.deepEqual(plan.effectiveBondRotationCandidateIds, [100100, 100200]);
+  assert.equal(attach.bond_rotation_mode, 'inherit');
+  assert.deepEqual(attach.bond_ten_plus_slots, [6]);
+  assert.deepEqual(attach.bond_ten_plus_levels, [10]);
+  const safe = () => supportPolicy.validatePersonalModeTaskSafety(
+    task, JSON.stringify(wire), undefined, farming.parseSchemeBondRotation(scheme)).safe;
+  assert.equal(safe(), true);
+  attach.bond_ten_plus_slots = [4, 5, 6];
+  assert.equal(safe(), false);
 });

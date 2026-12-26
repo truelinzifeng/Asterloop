@@ -1,3 +1,5 @@
+import { initializeAllOptionValues } from '@/stores/helpers';
+import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
 import { invoke } from '@tauri-apps/api/core';
 import type {
   Instance,
@@ -16,6 +18,7 @@ import {
   BOND_ROTATION_CANDIDATES_OPT_KEY,
   BOND_ROTATION_LEVELS_OPT_KEY,
   BOND_TEN_PLUS_ACTION_OPT_KEY,
+  BOND_TEN_PLUS_SLOTS_OPT_KEY,
   BOND_TEN_PLUS_LEVELS_OPT_KEY,
   resolveUnifiedBondPolicy,
   sanitizeTaskForPersonalMode,
@@ -114,6 +117,7 @@ export const FARMING_OPT = {
   BOND_ROTATION_EXTRA: '换人追加名单',
   BOND_ROTATION_LEVELS: BOND_ROTATION_LEVELS_OPT_KEY,
   BOND_ROTATION_CANDIDATES: BOND_ROTATION_CANDIDATES_OPT_KEY,
+  BOND_TEN_PLUS_SLOTS: BOND_TEN_PLUS_SLOTS_OPT_KEY,
   BOND_TEN_PLUS_ACTION: BOND_TEN_PLUS_ACTION_OPT_KEY,
   BOND_TEN_PLUS_LEVELS: BOND_TEN_PLUS_LEVELS_OPT_KEY,
   BOND_NINE_ACTION: BOND_NINE_ACTION_OPT_KEY,
@@ -858,6 +862,19 @@ export function readInputOpt(
   return fallback;
 }
 
+export function editFarmingDraft(
+  values: Record<string, OptionValue>, key: string, value: OptionValue,
+  definitions: NonNullable<ProjectInterface['option']>,
+) {
+  const next = { ...values, [key]: value };
+  if (definitions[key]) {
+    for (const selected of getSelectedCasesWithOptions(definitions[key], value)) {
+      initializeAllOptionValues(selected.option ?? [], definitions, next);
+    }
+  }
+  return next;
+}
+
 export function readFarmingState(
   task: SelectedTask | undefined,
   schemeRot?: SchemeBondRotationSummary | null,
@@ -1401,9 +1418,14 @@ export function buildFarmingSubmissionPlan(params: {
     }
     if (policy.tenPlusAction === 'rotate') {
       const srcLabel = policy.rotationSource === 'inherit' ? '沿用方案' : '本任务设置';
-      return `留图 + 换人（${srcLabel} · ${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}）`;
+      const inheritMax = policy.rotationSource === 'inherit' && schemeRot?.replaceMax &&
+        !sanitizedTask.optionValues?.[FARMING_OPT.BOND_TEN_PLUS_ACTION];
+      const trigger = policy.tenPlusLevels.length
+        ? (inheritMax ? '满绊或' : '') + lvText : '达到当前羁绊上限';
+      return `留图 + 换人（${srcLabel} · ${formatBondRotationSlots(policy.tenPlusSlots)} · ${trigger}）`;
     }
-    return `留图后立刻停在达成画面（${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}）`;
+    const stop = policy.tenPlusSlots.length === 6 ? '留图后立刻停在达成画面' : '留图并核对指定号位后停止';
+    return `${stop}（${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}）`;
   })();
 
   const needsCandidates = policy.tenPlusAction === 'rotate' || policy.nineAction === 'rotate';
@@ -1451,7 +1473,7 @@ export function buildFarmingSubmissionPlan(params: {
     resourceName,
     globalOptionValues,
   );
-  const pipelineOverrideRaw = applyPersonalModePipelineGuards(rawOverride, sanitizedTask);
+  const pipelineOverrideRaw = applyPersonalModePipelineGuards(rawOverride, sanitizedTask, schemeRot, { finaleStartLocation });
   let pipelineOverride: unknown = [];
   try {
     pipelineOverride = JSON.parse(pipelineOverrideRaw);

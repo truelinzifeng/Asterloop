@@ -280,13 +280,17 @@ class _RotationEdit(CompleteBondFormation):
         own = rotation_slots(plan)
         used = rotation.used.union(own.values())
         targets = rotation_targets(plan)
+        if checked is not None:
+            # Only accept a checked position under its own level's authorization.
+            targets = {slot: sid for slot, sid in rotation_slots(plan).items()
+                       if slot in checked and slot in rotation_targets(plan, nine=checked[slot][0] == 9)}
         if checked is None:
             readings = inspect_bonds(self.context, list(targets), controller=self.controller) if targets else {}
         else:
             readings = dict(checked)
         if not readings.keys() <= targets.keys() or (checked is None and readings.keys() != targets.keys()):
             raise ValueError("所选号位的羁绊未能全部确认。请在游戏内核对这些位置的从者和助战标记后重试。")
-        left = {slot for slot, info in readings.items() if matches_rotation(settings, *info)}
+        left = {slot for slot, info in readings.items() if matches_rotation(settings, *info, slot=slot)}
         if not left:
             return plan, rotation.used, [], None, rotation.mash_cost
         _check_bound_actions(plan, left)
@@ -368,7 +372,7 @@ class _RotationEdit(CompleteBondFormation):
                 duration_ms=int((time.monotonic() - t_verify) * 1000),
                 frame_observed=True,
             )
-            if matches_rotation(settings, *readings[slot]):
+            if matches_rotation(settings, *readings[slot], slot=slot):
                 mfaalog.progress(f"{name}的羁绊已达到换人条件，继续查找下一名候选。")
                 continue
             left.remove(slot)

@@ -251,8 +251,8 @@ class AutoBattleRepeatAction(CustomAction):
                 entry = _NODE_NEXT_BATTLE
 
             _reset_hit_counts(context, reset_hit_nodes)
-            if cleanup:
-                _reset_hit_counts(context, [_INVENTORY_CLOSE, finale_inventory.HANDOFF,
+            if check_inventory:
+                _reset_hit_counts(context, [_INVENTORY_CLOSE, _INVENTORY_STOP, finale_inventory.HANDOFF,
                                             "执行战斗结束_连续出击继续", "执行战斗结束_不回主界面"])
 
             round_override = {
@@ -343,6 +343,17 @@ class AutoBattleRepeatAction(CustomAction):
                 last_error = refill_stop
                 mfaalog.warning(f"[auto_battle_repeat] {refill_stop}，停止周回")
                 break
+            # StopTask 可在子任务返回前置 stopping，须先消费本场结算证据。
+            settled = check_inventory and any(context.get_hit_count(name) for name in (
+                "执行战斗结束_连续出击继续", "执行战斗结束_不回主界面"))
+            if check_inventory and not cleanup and context.get_hit_count(_INVENTORY_STOP) == 1:
+                if settled and not defeated_this_battle:
+                    success_count += 1
+                    _emit_farming_progress(context, root, current, success_count, battle_count, "victory")
+                context.override_pipeline({"bbc弹窗信息输出": {"focus": {
+                    "Node.Recognition.Starting": "从者背包已满，本次周回提前结束。"
+                }}})
+                return CustomAction.RunResult(success=True)
             if context.tasker.stopping:
                 last_error = "任务已停止"
                 break
@@ -379,14 +390,6 @@ class AutoBattleRepeatAction(CustomAction):
                 mfaalog.error(f"[auto_battle_repeat] Battle {current} {last_error}")
                 break
 
-            if check_inventory and not cleanup and context.get_hit_count(_INVENTORY_STOP) == 1:
-                context.override_pipeline({"bbc弹窗信息输出": {"focus": {
-                    "Node.Recognition.Starting": "从者背包已满，本次周回提前结束。"
-                }}})
-                return CustomAction.RunResult(success=True)
-
-            settled = full and any(context.get_hit_count(name) for name in (
-                "执行战斗结束_连续出击继续", "执行战斗结束_不回主界面"))
             if full and not settled and resumed:
                 last_error = "整理后进本时从者背包仍满。请手动腾出从者栏位后重试。"
                 mfaalog.error(last_error)

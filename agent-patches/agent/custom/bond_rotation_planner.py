@@ -82,20 +82,22 @@ def rotation_slots(plan: dict) -> dict[int, int]:
     return slots
 
 
-def rotation_targets(plan: dict) -> dict[int, int]:
+def rotation_targets(plan: dict, *, nine: bool = False) -> dict[int, int]:
     """按原编队顺序列出需要长按复核的自有号位。旧方案默认全选。"""
     settings = plan.get("maaBondRotation")
     if not rotation_enabled(settings):
         return {}
     own = rotation_slots(plan)
-    selected = settings.get("slots", own)
+    selected = settings.get("nineSlots" if nine else "tenPlusSlots", settings.get("slots", own))
     return {slot: sid for slot, sid in own.items() if slot in selected}
 
 
-def matches_rotation(settings: dict, level: int, full: bool) -> bool:
+def matches_rotation(settings: dict, level: int, full: bool, *, slot: int | None = None) -> bool:
     """满羁绊与指定等级（9~15 级）是并列条件。候选入队后用相同规则复核。"""
-    levels = rotation_levels(settings)
-    return (bool(settings.get("replaceMax")) and full) or (level in levels)
+    allowed = settings.get("nineSlots" if level == 9 else "tenPlusSlots")
+    if slot is not None and allowed is not None and slot not in allowed:
+        return False
+    return (level >= 10 and bool(settings.get("replaceMax")) and full) or level in rotation_levels(settings)
 
 
 def _inventory(settings, region):
@@ -239,7 +241,8 @@ def plan_rotation(plan: dict, readings: dict[int, tuple[int, bool]], used: set[i
     result = copy.deepcopy(plan)
     if not rotation_enabled(settings):
         return result
-    slots = rotation_targets(result)
+    # _replace supplies the scoped slots already checked for this batch.
+    slots = {i: sid for i, sid in rotation_slots(result).items() if i in settings.get("slots", range(1, 7))}
     if not isinstance(readings, dict) or any(type(slot) is not int for slot in readings) or readings.keys() != slots.keys():
         raise ValueError("羁绊检查的号位与选中的自有从者不一致。请核对“满羁绊自动换人”中的参与号位和编队中的助战位置后重试。")
     targets = []
@@ -248,7 +251,7 @@ def plan_rotation(plan: dict, readings: dict[int, tuple[int, bool]], used: set[i
         if (not isinstance(info, tuple) or len(info) != 2 or type(info[0]) is not int
                 or not 0 <= info[0] <= 15 or type(info[1]) is not bool):
             raise ValueError(f"未能确认第{slot}号位的羁绊等级和上限。请检查游戏中的从者详情后重试。")
-        if matches_rotation(settings, *info):
+        if matches_rotation(settings, *info, slot=slot):
             targets.append(slot)
     if not targets:
         return result

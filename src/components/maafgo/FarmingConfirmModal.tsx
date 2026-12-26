@@ -28,7 +28,9 @@ import {
   type SupportModeName,
 } from '@/services/maafgoFarmingService';
 import { taskStartService } from '@/services/taskStartService';
-import { OptionEditor } from '@/components/OptionEditor';
+import type { OptionValue } from '@/types/interface';
+import { editFarmingDraft } from '@/services/maafgoFarmingService';
+import { OptionEditor, TaskOptionDraft } from '@/components/OptionEditor';
 import {
   ApplePopoverPicker,
   TeamPreviewStrip,
@@ -49,7 +51,14 @@ interface FarmingConfirmModalProps {
   onClose: () => void;
 }
 
-export function FarmingConfirmModal({
+export function FarmingConfirmModal(props: FarmingConfirmModalProps) {
+  const instance = useAppStore((s) => s.getActiveInstance());
+  const task = findActiveFarmingTask(instance, props.mode ?? 'normal');
+  if (!props.open || !task) return null;
+  return <FarmingDraftModal key={instance?.id + '/' + task.id} {...props} />;
+}
+
+function FarmingDraftModal({
   open,
   mode = 'normal',
   schemes,
@@ -63,7 +72,7 @@ export function FarmingConfirmModal({
   const selectedController = useAppStore((s) => s.selectedController);
   const selectedResource = useAppStore((s) => s.selectedResource);
   const globalOptionValues = useAppStore((s) => s.globalOptionValues);
-  const setTaskOptionValue = useAppStore((s) => s.setTaskOptionValue);
+
   const battleEditorDirty = useAppStore((s) => s.battleEditorDirty);
   const finaleQuestOrderConfirmed = useAppStore((s) => s.finaleQuestOrderConfirmed);
   const finaleSell5Confirmed = useAppStore((s) => s.finaleSell5Confirmed);
@@ -74,7 +83,19 @@ export function FarmingConfirmModal({
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
-  const farmingTask = findActiveFarmingTask(instance, mode);
+  const base = findActiveFarmingTask(instance, mode);
+  const [original] = useState(() => base?.optionValues);
+  const [values, setValues] = useState(() => original ?? {});
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const farmingTask = useMemo(() => base && { ...base, optionValues: values }, [base, values]);
+  const setTaskOptionValue = (_instance: string, _task: string, key: string, value: OptionValue) => {
+    if (submittingRef.current) return;
+    setValues((prev) => editFarmingDraft(prev, key, value, projectInterface?.option ?? {}));
+  };
 
   const plan: FarmingSubmissionPlan | null = useMemo(() => {
     if (!open || !instance || !farmingTask || !projectInterface) return null;
@@ -248,7 +269,8 @@ export function FarmingConfirmModal({
       return;
     }
 
-    const freshTask = findActiveFarmingTask(freshInst, mode);
+    const current = findActiveFarmingTask(freshInst, mode);
+    const freshTask = current && current.id === farmingTask.id && { ...current, optionValues: values };
     if (!freshTask) {
       setConfirmError(mode === 'finale' ? '未找到终章任务配置。' : '未找到重复刷取任务配置。');
       return;
@@ -321,6 +343,21 @@ export function FarmingConfirmModal({
         return;
       }
 
+      const store = useAppStore.getState();
+      const live = store.getActiveInstance();
+      if (!mounted.current) return;
+      if (!live || live.id !== freshInst.id || live.isRunning || store.battleEditorDirty ||
+          live.selectedTasks.find((task) => task.id === freshTask.id)?.optionValues !== original) {
+        setConfirmError('任务状态或配置已变化，请关闭后重新确认。');
+        return;
+      }
+      const committed = {
+        ...live,
+        selectedTasks: live.selectedTasks.map((task) =>
+          task.id === freshTask.id ? { ...task, optionValues: values } : task),
+      };
+      const commitDraft = () => store.updateInstance(live.id, { selectedTasks: committed.selectedTasks });
+
       const captureHook = (
         window as unknown as {
           __MXU_CAPTURE_SUBMISSION__?: (payload: {
@@ -370,13 +407,16 @@ export function FarmingConfirmModal({
           taskOptionOverrides: finaleOverrides,
         });
         if (intercepted === true) {
+          commitDraft();
           onClose();
           return;
         }
       }
 
+      commitDraft();
       onClose();
-      await taskStartService.start(freshInst, {
+      await taskStartService.start(committed, {
+        confirmedScheme: freshPlan.matchedScheme ?? undefined,
         singleTaskId: freshTask.id,
         taskOptionOverrides: finaleOverrides,
       });
@@ -389,6 +429,7 @@ export function FarmingConfirmModal({
   };
 
   return (
+    <TaskOptionDraft.Provider value={{ values, setTaskOptionValue }}>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]"
       data-testid="farming-confirm-modal"
@@ -706,7 +747,7 @@ export function FarmingConfirmModal({
                       </span>
                       <span className="font-medium text-text-primary text-right">
                         {plan.finaleState?.fullBoxSellEnabled
-                          ? `${plan.effectiveReturnTargetText}（优先重进「上次执行」）`
+                          ? `${plan.effectiveReturnTargetText}（与「上次执行」冲突时停止）`
                           : plan.effectiveReturnTargetText}
                       </span>
                     </div>
@@ -890,5 +931,6 @@ export function FarmingConfirmModal({
         )}
       </div>
     </div>
+    </TaskOptionDraft.Provider>
   );
 }

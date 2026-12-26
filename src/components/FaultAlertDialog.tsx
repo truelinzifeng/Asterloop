@@ -13,7 +13,6 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   exportBugIncident,
   getCachedBugReportSnapshot,
-  markAllBugIncidentsRead,
   markBugIncidentRead,
   openBugDiagnosticsDir,
   subscribeBugReportState,
@@ -324,12 +323,8 @@ export function FaultAlertWindow() {
   }, []);
 
   const handleAcknowledge = useCallback(async (incident: BugIncident) => {
-    if (unreadList.length > 1) {
-      await markAllBugIncidentsRead();
-    } else {
-      await markBugIncidentRead(incident.eventId);
-    }
-  }, [unreadList.length]);
+    await markBugIncidentRead(incident.eventId);
+  }, []);
 
   if (!current) {
     return (
@@ -342,6 +337,7 @@ export function FaultAlertWindow() {
   return (
     <div className="h-screen w-screen bg-transparent overflow-hidden">
       <FaultAlertCard
+        key={current.eventId}
         incident={current}
         unreadTotal={unreadList.length}
         standaloneWindow
@@ -362,8 +358,15 @@ export function FaultAlertOverlay() {
     return subscribeBugReportState((next) => setSnap(next));
   }, []);
 
-  // Tauri 桌面端由独立 `"fault-alert"` 窗口负责居中显示，避免双弹窗重叠
-  if (isTauri()) {
+  const [fallback, setFallback] = useState(false);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const sync = () => setFallback(document.documentElement.dataset.faultFallback === 'true');
+    window.addEventListener('asterloop-fault-fallback', sync);
+    sync();
+    return () => window.removeEventListener('asterloop-fault-fallback', sync);
+  }, []);
+  if (isTauri() && !fallback) {
     return null;
   }
 
@@ -372,11 +375,7 @@ export function FaultAlertOverlay() {
   if (!current) return null;
 
   const handleAcknowledge = async (incident: BugIncident) => {
-    if (unreadList.length > 1) {
-      await markAllBugIncidentsRead();
-    } else {
-      await markBugIncidentRead(incident.eventId);
-    }
+    await markBugIncidentRead(incident.eventId);
   };
 
   return (
@@ -385,6 +384,7 @@ export function FaultAlertOverlay() {
       className="fixed inset-0 z-[200] flex items-center justify-center bg-black/45 backdrop-blur-[1px] p-4"
     >
       <FaultAlertCard
+        key={current.eventId}
         incident={current}
         unreadTotal={unreadList.length}
         onAcknowledge={handleAcknowledge}

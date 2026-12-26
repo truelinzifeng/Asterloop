@@ -57,6 +57,7 @@ const LOCAL_EXTENSION_SELECT_CASES: Record<string, readonly string[]> = {
 };
 
 const LOCAL_EXTENSION_CHECKBOX_CASES: Record<string, readonly string[]> = {
+  羁绊10级及以上号位: ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6'],
   羁绊9级号位: ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6'],
 };
 

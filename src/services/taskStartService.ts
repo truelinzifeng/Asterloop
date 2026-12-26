@@ -7,6 +7,7 @@ export type AutoConnectPhase = 'idle' | 'searching' | 'connecting' | 'loading_re
 export interface TaskStartOptions extends TaskRunFilterOptions {
   /** 应用启动后自动执行的任务 */
   startupRun?: boolean;
+  confirmedScheme?: import('./maafgoFarmingService').BattleSchemeSummary;
   /** 定时策略名称（定时执行时传入） */
   schedulePolicyName?: string;
   /** 自动连接阶段变化回调（用于 UI 状态更新） */

@@ -127,10 +127,10 @@ test('底栏计数：消费执行端权威进度回调（子 task_id 不被外�
     entry: '终章',
   });
   assert.equal(state.ended, true);
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 3, false).fullText, '3 / 3 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 3, false).fullText, '0 / 3 场');
 });
 
-test('底栏计数：停在羁绊达成画面照常计入本场，结束后保留实际场数（不填满），新一轮开始才归零', () => {
+test('底栏计数：停在羁绊达成画面照常计入本场，结束后内部保留实际场数，待机显示新计划从零开始', () => {
   let state = tracker.attachFarmingProgressTaskId(tracker.beginFarmingProgressRun(5, 'run-stop'), 200);
   state = tracker.applyFarmingProgressCallback(state, 'Node.Action.Succeeded', {
     task_id: 201,
@@ -151,7 +151,8 @@ test('底栏计数：停在羁绊达成画面照常计入本场，结束后保�
     entry: '原生自动战斗_多次入口',
   });
   assert.equal(state.ended, true);
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 5, false).fullText, '1 / 5 场');
+  assert.equal(state.completedCount, 1);
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 5, false).fullText, '0 / 5 场');
 
   // 新一轮开始归零
   const nextRun = tracker.beginFarmingProgressRun(5, 'run-next');
@@ -346,4 +347,35 @@ test('配置持久化：sanitizeOptionValues 保留 4 个星回统一羁绊扩�
     type: 'checkbox',
     caseNames: ['slot4', 'slot5', 'slot6'],
   });
+});
+
+test('9 级与 10+ 独立持久化，空选择不扩大授权', () => {
+  const k = farming.FARMING_OPT;
+  const slots = (n: number) => ({ type: 'checkbox' as const, caseNames: ['slot' + n] });
+  const cleaned = storeHelpers.sanitizeOptionValues({
+    [k.BOND_TEN_PLUS_SLOTS]: slots(6), [k.BOND_NINE_UNIFIED_SLOTS]: slots(4),
+    [k.BOND_TEN_PLUS_ACTION]: { type: 'select', caseName: 'rotate' },
+    [k.BOND_NINE_ACTION]: { type: 'select', caseName: 'rotate' },
+  }, {});
+  const values = { ...cleaned, [k.BOND_ROTATION]: { type: 'select' as const, caseName: 'custom' },
+    [k.BOND_ROTATION_SLOTS]: { type: 'checkbox' as const, caseNames: ['slot4', 'slot5', 'slot6'] } };
+  const p = supportPolicy.resolveUnifiedBondPolicy(values);
+  assert.deepEqual(p.tenPlusSlots, [6]);
+  assert.deepEqual(p.nineSlots, [4]);
+  const empty = supportPolicy.resolveUnifiedBondPolicy({ ...values,
+    [k.BOND_NINE_UNIFIED_SLOTS]: { type: 'checkbox', caseNames: [] } });
+  assert.deepEqual(empty.nineSlots, []);
+  assert.deepEqual(empty.tenPlusSlots, [6]);
+});
+
+test('草稿修改和子项初始化与原配置隔离，待机计数不沿用已结束任务', () => {
+  const original = { tea: { type: 'select' as const, caseName: 'No' } };
+  const draft = farming.editFarmingDraft(original, 'tea', { type: 'select', caseName: 'Yes' }, {
+    tea: { type: 'select', cases: [{name:'Yes', option:['child']}, {name:'No'}] },
+    child: { type: 'select', cases: [{name:'a'}] },
+  });
+  assert.deepEqual(original, { tea: {type:'select', caseName:'No'} });
+  assert.deepEqual(draft.child, {type:'select', caseName:'a'});
+  const ended = {...tracker.beginFarmingProgressRun(12), completedCount:12, ended:true};
+  assert.equal(tracker.formatFarmingProgressDisplay(ended, 5, false).fullText, '0 / 5 场');
 });

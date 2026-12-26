@@ -307,6 +307,18 @@ fn flash_main_taskbar_briefly_if_background(main: &tauri::WebviewWindow) {
     }
 }
 
+fn set_fault_fallback(app: &AppHandle, enabled: bool) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.eval(&format!(
+            "document.documentElement.dataset.faultFallback='{enabled}';window.dispatchEvent(new Event('asterloop-fault-fallback'));"
+        ));
+        if enabled {
+            let _ = main.show();
+            let _ = main.unminimize();
+        }
+    }
+}
+
 fn position_and_show_fault_window(app: &AppHandle, expanded: bool) {
     let (work_x, work_y, work_w, work_h, scale) = resolve_main_monitor_work_area(app)
         .unwrap_or((0, 0, 1920, 1040, 1.0));
@@ -322,6 +334,7 @@ fn position_and_show_fault_window(app: &AppHandle, expanded: bool) {
     if let Some(existing) = app.get_webview_window(FAULT_ALERT_WINDOW_LABEL) {
         let _ = existing.set_always_on_top(false);
         let _ = existing.set_skip_taskbar(true);
+        set_fault_fallback(app, false);
         show_window_no_activate_top(&existing, rect);
         return;
     }
@@ -345,9 +358,11 @@ fn position_and_show_fault_window(app: &AppHandle, expanded: bool) {
 
     match builder.build() {
         Ok(win) => {
+            set_fault_fallback(app, false);
             show_window_no_activate_top(&win, rect);
         }
         Err(err) => {
+            set_fault_fallback(app, true);
             log::warn!("[taskbar_alert] 创建独立故障弹窗失败（主窗口将兜底显示）: {err}");
         }
     }

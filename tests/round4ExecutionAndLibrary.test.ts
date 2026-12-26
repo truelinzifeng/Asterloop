@@ -303,7 +303,7 @@ test('Round 4 battle counter counts only deduplicated post-victory settlements, 
     name: '连续出击_继续',
   });
   assert.equal(state.completedCount, 3, 'late callbacks after terminal event must be rejected');
-  assert.equal(tracker.formatFarmingProgressDisplay(state, 37, false).fullText, '3 / 37 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(state, 37, false).fullText, '0 / 37 场');
 
   // Missing unique dedup token marks unreliable -> displays honest "— / 37 场"
   let active = tracker.attachFarmingProgressTaskId(tracker.beginFarmingProgressRun(37, 'run-u'), 1002);
@@ -314,11 +314,11 @@ test('Round 4 battle counter counts only deduplicated post-victory settlements, 
   assert.equal(unreliable.reliable, false);
   assert.equal(tracker.formatFarmingProgressDisplay(unreliable, 37, true).fullText, '— / 37 场');
 
-  // Tasker.Task.Succeeded with 0 credible victory signals marks unreliable -> "— / 5 场"
+  // Tasker.Task.Succeeded with 0 credible victory signals marks unreliable, idle view starts at zero
   let silent = tracker.attachFarmingProgressTaskId(tracker.beginFarmingProgressRun(5, 'run-s'), 1003);
   silent = tracker.applyFarmingProgressCallback(silent, 'Tasker.Task.Succeeded', { task_id: 1003 });
   assert.equal(silent.reliable, false);
-  assert.equal(tracker.formatFarmingProgressDisplay(silent, 5, false).fullText, '— / 5 场');
+  assert.equal(tracker.formatFarmingProgressDisplay(silent, 5, false).fullText, '0 / 5 场');
 
   // Next formal start resets completed to 0
   const nextRun = tracker.beginFarmingProgressRun(15, 'run-2');

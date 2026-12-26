@@ -474,7 +474,7 @@ export function formatFarmingProgressDisplay(
 ): { completedText: string; totalCount: number; fullText: string } {
   const safeFallback =
     Number.isFinite(fallbackTarget) && fallbackTarget >= 1 ? Math.floor(fallbackTarget) : 1;
-  if (!state.runId) {
+  if (!isRunning || !state.runId) {
     return {
       completedText: '0',
       totalCount: safeFallback,

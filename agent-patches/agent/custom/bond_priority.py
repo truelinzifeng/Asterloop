@@ -83,7 +83,7 @@ def inspection_slots(plan: dict, rotation: BondRotation) -> list[int]:
             targets = set(rotation_targets(plan))
             if rotation.ten_plus_slots:
                 targets.intersection_update(rotation.ten_plus_slots)
-            if reliable_max_slots:
+            if reliable_max_slots and not rotation.ten_plus_levels:
                 targets.intersection_update(rotation.max_slots)
             relevant.update(targets)
         elif rotation.ten_plus_action == "stop":
@@ -104,7 +104,7 @@ def inspection_slots(plan: dict, rotation: BondRotation) -> list[int]:
 
     if nine_triggered:
         if rotation.nine_action == "rotate":
-            targets = set(rotation_targets(plan))
+            targets = set(rotation_targets(plan, nine=True))
             if rotation.nine_slots:
                 targets.intersection_update(rotation.nine_slots)
             relevant.update(targets)
@@ -132,11 +132,17 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
     ten_plus_triggered = rotation.max_seen or bool(ten_plus_hits)
     nine_triggered = rotation.nine_seen or (9 in hit_levels)
 
+    if nine_triggered and rotation.nine_action == "rotate":
+        hits = [i for i in readings if i >= 4 and readings[i][0] == 9]
+        if len(hits) > 1:
+            raise ValueError("多个候选号位均为羁绊 9 级，无法确认本场新升级者。已停止，未换人或消耗梦火。")
+
     # 10+ 可选指定等级筛选仅限制额外动作
     ten_plus_filter = set(rotation.ten_plus_levels)
+    allow_max = rotation.ten_plus_action == "rotate" and settings.get("replaceMax") and rotation.max_seen
 
     def _level_passes_ten_plus_filter(lv: int) -> bool:
-        if ten_plus_filter and lv not in ten_plus_filter:
+        if ten_plus_filter and lv not in ten_plus_filter and not allow_max:
             return False
         # 若本场明确观测到了具体 10+ 升级等级且未在结算五栏新见 MAX，只匹配本场新升到的等级，
         # 避免已满绊旧队员被队友刚升级带出误触发。
@@ -152,7 +158,7 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
 
         # 1. 9 级独立规则（绝不与同号位 9 级停止冲突）
         if nine_triggered and level == 9:
-            nine_rot_slots = set(rotation.nine_slots or targets).intersection(targets)
+            nine_rot_slots = set(rotation.nine_slots).intersection(rotation_targets(plan, nine=True))
             if rotation.nine_action == "rotate" and slot in nine_rot_slots:
                 batch.replace.append(slot)
                 continue
@@ -166,8 +172,15 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
         if not ten_plus_triggered or level < 10:
             continue
 
-        # 喂梦火后开放成 10/11 等未满状态（level < limit），不是满绊事件，直接跳过
-        if not full:
+        # 指定等级必须有本场升级证据，不能以队友的 MAX 推断旧等级。
+        specified = level in ten_plus_filter and level in ten_plus_hits
+        if rotation.ten_plus_action == "stop" and level in ten_plus_hits:
+            if slot in (rotation.stop_slots or rotation.ten_plus_slots):
+                batch.stop_max.append(slot)
+            continue
+        if rotation.ten_plus_action == "rotate" and ten_plus_filter and not specified and not allow_max:
+            continue
+        if not full and not (rotation.ten_plus_action == "rotate" and specified):
             continue
 
         # 已在往场记录为旧满绊的队友（同一号位、同一从者），若本场没有对应新触发则跳过
@@ -190,8 +203,8 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
         elif rotation.ten_plus_action == "rotate":
             rot_ten_slots = set(rotation.ten_plus_slots or targets).intersection(targets)
             if slot in rot_ten_slots and (
-                not ten_plus_filter or level in ten_plus_filter
-            ) and matches_rotation(settings, level, full):
+                not ten_plus_filter or specified or allow_max
+            ) and matches_rotation(settings, level, full, slot=slot):
                 batch.replace.append(slot)
             else:
                 rotation.record_known_max(slot, sid)
@@ -203,7 +216,4 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
             # ten_plus_action == "none"：只留图继续，记录旧满绊避免后续重复干扰
             rotation.record_known_max(slot, sid)
 
-    if nine_triggered and (rotation.nine_action == "stop" or rotation.stop_nine) and not batch.stop_nine:
-        if not any(_normalize_reading(val)[0] == 9 for val in readings.values()):
-            raise ValueError("结算显示羁绊升到 9 级，但未在当前队伍找到对应从者。整队已停，未喂梦火、未换人。请核对队伍和助战位置。")
     return batch

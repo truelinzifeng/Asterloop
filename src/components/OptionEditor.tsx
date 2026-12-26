@@ -1,5 +1,7 @@
 import { PiDescription, PiIcon as AsyncIcon } from './PiContent';
 import {
+  createContext,
+  useContext,
   useState,
   useMemo,
   useEffect,
@@ -96,6 +98,11 @@ function OptionCollapseArrow({
     </button>
   );
 }
+
+export const TaskOptionDraft = createContext<{
+  values: Record<string, OptionValue>;
+  setTaskOptionValue: ReturnType<typeof useAppStore.getState>['setTaskOptionValue'];
+} | null>(null);
 
 interface OptionEditorProps {
   /** 全局作用域下可省略（值读写 store.globalOptionValues） */
@@ -416,7 +423,7 @@ export function OptionEditor({
   const { t } = useTranslation();
   const {
     projectInterface,
-    setTaskOptionValue,
+    setTaskOptionValue: writeOption,
     globalOptionValues,
     setGlobalOptionValue,
     resolveI18nText,
@@ -425,6 +432,9 @@ export function OptionEditor({
     interfaceTranslations,
     instances,
   } = useAppStore();
+
+  const draft = useContext(TaskOptionDraft);
+  const setTaskOptionValue = draft?.setTaskOptionValue ?? writeOption;
 
   // 支持 MXU 内置选项定义（检查 optionKey 是否以 __MXU_ 开头）
   const isMxuOption = optionKey.startsWith('__MXU_');
@@ -435,10 +445,11 @@ export function OptionEditor({
   // 获取当前任务的所有选项值（用于嵌套选项）；全局作用域下取 globalOptionValues
   const allOptionValues = useMemo(() => {
     if (globalScope) return globalOptionValues;
+    if (draft) return draft.values;
     const instance = instances.find((i) => i.id === instanceId);
     const task = instance?.selectedTasks.find((t) => t.id === taskId);
     return task?.optionValues || {};
-  }, [globalScope, globalOptionValues, instances, instanceId, taskId]);
+  }, [draft, globalScope, globalOptionValues, instances, instanceId, taskId]);
   const instance = useMemo(
     () => instances.find((item) => item.id === instanceId),
     [instances, instanceId],
@@ -450,7 +461,7 @@ export function OptionEditor({
     const task = instance?.selectedTasks.find((t) => t.id === taskId);
     return task?.collapsedOptions;
   }, [globalScope, instances, instanceId, taskId]);
-  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const [localCollapsed, setLocalCollapsed] = useState(() => draft ? (collapsedOptions?.[optionKey] ?? depth === 0) : false);
   // scan_select 重扫按钮的 loading 状态。Hook 必须位于早退 return 之前。
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -475,7 +486,7 @@ export function OptionEditor({
     : undefined;
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
-  const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : (draft?.values[optionKey] ?? value);
   // 统一提交入口：全局作用域写 globalOptionValues，否则写任务实例
   const commitOptionValue = (next: OptionValue) => {
     if (globalScope) {
@@ -573,12 +584,12 @@ export function OptionEditor({
   // 当前选项的子选项是否处于折叠状态。
   // 顶层分组（depth 0）缺省折叠，让长选项任务一眼能看全；更深层缺省展开。
   const collapsedByDefault = !globalScope && depth === 0;
-  const isCollapsed = globalScope
+  const isCollapsed = globalScope || draft
     ? localCollapsed
     : (collapsedOptions?.[optionKey] ?? collapsedByDefault);
   const handleToggleCollapsed = () => {
     if (effectiveDisabled) return;
-    if (globalScope) {
+    if (globalScope || draft) {
       setLocalCollapsed((prev) => !prev);
     } else {
       useAppStore.getState().setOptionCollapsed(instanceId, taskId, optionKey, !isCollapsed);
@@ -1843,7 +1854,8 @@ interface SwitchGridProps {
 
 /** Switch 网格组件：用于显示多个无子选项的 switch */
 export function SwitchGrid({ instanceId, taskId, items, disabled = false }: SwitchGridProps) {
-  const { setTaskOptionValue } = useAppStore();
+  const writeOption = useAppStore((state) => state.setTaskOptionValue);
+  const setTaskOptionValue = useContext(TaskOptionDraft)?.setTaskOptionValue ?? writeOption;
   const { t } = useTranslation();
 
   const handleToggle = (optionKey: string, currentValue: boolean, itemDisabled: boolean) => {

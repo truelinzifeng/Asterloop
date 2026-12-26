@@ -531,6 +531,37 @@ def run_all_scenarios() -> dict[str, Any]:
                 "custom_action_param": json.dumps({"chaldea_import_source": "demo-pillar-3t.json"}),
             },
         )()
+        from types import SimpleNamespace as NS
+        # 回关时同一帧标记与用户选中的行必须一致。
+        for marker_y, allowed in ((120, True), (307, False), (None, True)):
+            target = NS(hit=True, box=NS(x=1170, y=203, w=40, h=40))
+            marker = NS(hit=marker_y is not None, box=NS(y=marker_y))
+            stops = []
+            ctx = NS(tasker=NS(post_stop=lambda: stops.append(True)),
+                     run_recognition=lambda name, image: target if name == "终章-目标行" else marker)
+            result = fin_mod.ReturnTarget().analyze(ctx, NS(image=None))
+            assert bool(result) == allowed
+            assert bool(stops) != allowed
+
+        for i, (won, lost, expected) in enumerate(((True, False, [1]), (False, False, []), (True, True, []))):
+            ctx = GraphReplayContext(base_nodes, job_id=9200+i, handler=handler_s1)
+            ctx.override_pipeline({fin_mod.RECOVER: {"enabled": False}})
+            original = ctx.run_task
+            def stop_full(entry, pipeline_override=None):
+                if entry == "星回-周回场次进度":
+                    return original(entry, pipeline_override)
+                ctx.hit_counts[fin_mod.STOP] = 1
+                if won:
+                    ctx.hit_counts["执行战斗结束_连续出击继续"] = 1
+                if lost:
+                    ctx.hit_counts[next(iter(repeat_mod._DEFEAT_NODES))] = 1
+                ctx.tasker.stopping = True
+                return FakeTaskDetail(entry=entry, status=FakeStatus(False))
+            ctx.run_task = stop_full
+            action.run(ctx, argv1)
+            assert [e["completed"] for e in ctx.progress_events] == expected
+            assert not ctx.sell_calls
+
         res1 = action.run(ctx1, argv1)
         assert res1.success is True, f"Scenario 1 failed! trace={ctx1.trace[-15:]}"
         assert [e["completed"] for e in ctx1.progress_events] == [1, 2, 3], ctx1.progress_events

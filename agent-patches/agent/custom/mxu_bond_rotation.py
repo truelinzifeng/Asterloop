@@ -231,7 +231,7 @@ def resolve_unified_bond_policy(
         hi=15,
         label="10 级及以上指定等级筛选",
     )
-    if not ten_plus_levels and ten_plus_action == "rotate" and rot_active:
+    if not ten_plus_levels and ten_plus_action == "rotate" and rot_active and not attach.get("bond_ten_plus_explicit"):
         explicit_lvs = tuple(lv for lv in rot_levels if lv >= 10)
         if explicit_lvs and not rot_settings.get("replaceMax"):
             ten_plus_levels = explicit_lvs
@@ -270,6 +270,8 @@ def resolve_unified_bond_policy(
         nine_slots = ()
         stop_nine = False
 
+    if nine_action == "rotate" and not rot_active:
+        raise ValueError("9 级换人缺少有效候补名单。")
     # 3. 严格落实互斥：10+ 策略之间绝不互相拦截或串扰
     if ten_plus_action == "flame":
         effective_flames = flames or explicit_ten_slots
@@ -299,15 +301,18 @@ def resolve_unified_bond_policy(
         effective_levels = list(ten_plus_levels)
         if nine_action == "rotate" and 9 not in effective_levels:
             effective_levels = sorted({9, *effective_levels})
-        effective_replace_max = (not ten_plus_levels) or bool(rot_settings.get("replaceMax"))
-        combined_slots = sorted(set(ten_plus_slots).union(nine_slots if nine_action == "rotate" else ()))
+        effective_replace_max = not ten_plus_levels or (
+            not attach.get("bond_ten_plus_explicit") and bool(rot_settings.get("replaceMax"))
+        )
         updated = {
             **rot_settings,
             "enabled": True,
             "replaceMax": effective_replace_max,
             "replaceNine": 9 in effective_levels,
             "replaceLevels": effective_levels,
-            "slots": combined_slots,
+            "slots": list(ten_plus_slots),
+            "nineSlots": list(nine_slots) if nine_action == "rotate" else [],
+            "tenPlusSlots": list(ten_plus_slots),
         }
         resolved_share = {**with_party(resolved_share), "maaBondRotation": updated}
     elif ten_plus_action == "stop":

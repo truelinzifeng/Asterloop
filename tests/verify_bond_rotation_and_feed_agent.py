@@ -166,7 +166,11 @@ def main():
         frame = np.full((720, 1280, 3), 42, dtype=np.uint8)
         root1 = 1001
         bond_stops.begin(root1)
-        bond_stops.start_rotation(root1, resolved)
+        policy = mbr.resolve_unified_bond_policy(attach_lvl10, make_team_plan())
+        def start(root):
+            bond_stops.start_rotation(root, policy.share, ten_plus_action=policy.ten_plus_action,
+                                      ten_plus_slots=policy.ten_plus_slots, ten_plus_levels=policy.ten_plus_levels)
+        start(root1)
         bond_stops.battle_started(root1, 1, another_battle_planned=True)
         bond_stops.set_formation(root1, make_formation_snapshot())
 
@@ -203,7 +207,7 @@ def main():
         # 4. Non-trigger: already at Bond 10 with NO new upgrade popup -> ZERO screenshot, ZERO rotation!
         root2 = 1002
         bond_stops.begin(root2)
-        bond_stops.start_rotation(root2, resolved)
+        start(root2)
         bond_stops.battle_started(root2, 2, another_battle_planned=True)
         bond_stops.set_formation(root2, make_formation_snapshot())
         ctx_no_up = FakeContext(root2, upgrade_visible=False, upgrade_level=None)
@@ -221,7 +225,7 @@ def main():
         # 5. Final battle (is_last=True, another_battle_planned=False): hit level 10 STILL saves screenshot, NO rotation!
         root3 = 1003
         bond_stops.begin(root3)
-        bond_stops.start_rotation(root3, resolved)
+        start(root3)
         bond_stops.battle_started(root3, 3, another_battle_planned=False)
         bond_stops.set_formation(root3, make_formation_snapshot())
         ctx_last = FakeContext(root3, upgrade_visible=True, upgrade_level="10")
@@ -229,6 +233,43 @@ def main():
         assert bond_stops.rotation(root3).pending == "", "Final battle must NOT request rotation"
         final_shots = list((sandbox / "debug" / "screencap").glob("bond_level_*battle3*.png"))
         assert len(final_shots) == 1, f"Final battle hit MUST still save screenshot, got {final_shots}"
+
+        from battle.runtime.bond_stop_state import BondRotation
+        mixed = mbr.resolve_unified_bond_policy({
+            **attach_lvl10, "bond_nine_action": "rotate", "bond_nine_slots": [4],
+            "bond_ten_plus_action": "rotate", "bond_ten_plus_slots": [6],
+            "bond_ten_plus_levels": [10],
+        }, make_team_plan())
+        assert mixed.share["maaBondRotation"]["slots"] == [6]
+        rot = BondRotation(mixed.share, nine_action="rotate", nine_slots=(4,), nine_seen=True,
+                           ten_plus_action="rotate", ten_plus_slots=(6,), ten_plus_levels=(10,),
+                           matched_levels=(9, 10))
+        decide = lambda readings: bond_priority.decide_batch(mixed.share, rot, readings)
+        assert decide({4: (9, 10), 6: (10, 11)}).replace == [4, 6]
+        assert not decide({4: (10, 10), 6: (9, 10)}).replace
+        rot.ten_plus_action = "flame"
+        rot.flame_slots = (6,)
+        assert not decide({4: (7, 10), 6: (10, 11)}).feed
+        assert decide({4: (7, 10), 6: (10, 10)}).feed == [6]
+        rot9 = BondRotation(resolved, nine_action="rotate", nine_slots=(4, 6), nine_seen=True)
+        try:
+            bond_priority.decide_batch(resolved, rot9, {4: (9, 10), 6: (9, 10)})
+            raise AssertionError("ambiguous level 9 must stop")
+        except ValueError as exc:
+            assert "9 级" in str(exc)
+
+        for lv in (9, 10):
+            root = 1100 + lv
+            bond_stops.begin(root)
+            r = bond_stops.start_rotation(root, resolved, nine_action="stop", nine_slots=(4,),
+                                          ten_plus_action="stop", stop_slots=(4,), ten_plus_slots=(4,))
+            bond_stops.battle_started(root, 1, another_battle_planned=True)
+            bond_stops.set_formation(root, make_formation_snapshot())
+            ctx = FakeContext(root, upgrade_visible=True, upgrade_level=str(lv))
+            assert bsa.inspect_bond_stop(ctx, frame) is None
+            assert r.pending
+            assert not bond_priority.decide_batch(resolved, r, {4: (7, 10)}).stop_reason
+            assert bond_priority.decide_batch(resolved, r, {4: (lv, 11)}).stop_reason
 
         # 6. Candidate exhaustion raises clear ValueError (never randomly fills!)
         exhausted_plan = {**resolved, "maaBondRotation": {**settings, "servantIds": [800100]}}

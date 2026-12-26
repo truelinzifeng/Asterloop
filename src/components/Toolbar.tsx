@@ -100,6 +100,11 @@ import {
   FARMING_OPT,
   FARMING_TASK_NAME,
   FINALE_TASK_NAME,
+  readFarmingState,
+  listBattleSchemes,
+  isLocalSchemeFilename,
+  parseSchemeBondRotation,
+  type SchemeBondRotationSummary,
 } from '@/services/maafgoFarmingService';
 import { isTauri } from '@/utils/paths';
 import { buildPiEnvVars } from '@/utils/piEnv';
@@ -597,6 +602,25 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           : overridden;
       });
 
+      const rotations = new Map<string, SchemeBondRotationSummary | null>();
+      if (isPersonalMode) {
+        for (const task of effectiveTasks) {
+          if (![FARMING_TASK_NAME, FINALE_TASK_NAME].includes(task.taskName)) continue;
+          const { useScheme, schemeSource } = readFarmingState(task);
+          if (!useScheme || !isLocalSchemeFilename(schemeSource)) continue;
+          try {
+            const scheme = options?.confirmedScheme ?? (await listBattleSchemes())
+              .find((item) => item.filename === schemeSource.trim());
+            if (!scheme || scheme.parseError || scheme.filename !== schemeSource.trim()) {
+              return failStart('本地编队方案不可用，请重新确认。');
+            }
+            rotations.set(task.id, parseSchemeBondRotation(scheme));
+          } catch {
+            return failStart('无法读取本地编队方案，请重新确认。');
+          }
+        }
+      }
+
       const buildEffectiveOverride = (selectedTask: SelectedTask): string => {
         const raw = generateTaskPipelineOverride(
           selectedTask,
@@ -605,7 +629,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           resourceName,
           useAppStore.getState().globalOptionValues,
         );
-        return isPersonalMode ? applyPersonalModePipelineGuards(raw, selectedTask) : raw;
+        return isPersonalMode ? applyPersonalModePipelineGuards(raw, selectedTask, rotations.get(selectedTask.id), finalePolicy) : raw;
       };
 
       // 可选端到端验证拦截钩子（常规运行未定义，零开销、不影响真实任务提交流程）
@@ -1314,9 +1338,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         if (isPersonalMode) {
           for (let i = 0; i < taskConfigs.length; i++) {
             const safety = validatePersonalModeTaskSafety(
-              runnableTasks[i].selectedTask,
+              sanitizeTaskForPersonalMode(applyRunOptionOverrides(runnableTasks[i].selectedTask), projectInterface, finalePolicy),
               taskConfigs[i].pipeline_override,
               finalePolicy,
+              rotations.get(runnableTasks[i].selectedTask.id),
             );
             if (!safety.safe) {
               return failStart(safety.reason || '个人模式安全校验未通过，已取消启动。');
