@@ -1691,13 +1691,15 @@ export function getMaafgoAssetHttpUrl(
 }
 
 export async function resolveMaafgoAssetUrl(
-  kind: 'apple' | 'servant' | 'equip' | 'mystic',
+  kind: 'apple' | 'servant' | 'equip' | 'mystic' | 'item',
   id: string | number,
   region: GameDataRegion = cachedBattleCatalogRegion,
   revision?: number,
+  localOnly = false,
 ): Promise<string | null> {
-  const key = `${region}:${kind}:${id}`;
+  const key = (localOnly ? 'local:' : '') + `${region}:${kind}:${id}`;
   if (!isTauri()) {
+    if (localOnly || kind === 'item') return null;
     return getMaafgoAssetHttpUrl(kind, id, region, revision);
   }
   const hit = tauriAssetSuccessCache.get(key);
@@ -1709,6 +1711,7 @@ export async function resolveMaafgoAssetUrl(
     inflight = invoke<string | null>('get_maafgo_asset_data_url', {
       kind,
       id: String(id),
+      localOnly,
       region,
     })
       .then((url) => {

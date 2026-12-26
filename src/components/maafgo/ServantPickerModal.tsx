@@ -1,3 +1,6 @@
+import { t } from 'i18next';
+import { useAccountLibrary } from '@/services/accountLibrary';
+import { compareBond, matchesOwnership } from '@/utils/accountLibrary';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -128,7 +131,7 @@ export function buildServantPickerEntries(
   });
 }
 
-type SortKey = 'collection_asc' | 'collection_desc' | 'rarity_desc' | 'rarity_asc' | 'id_asc';
+type SortKey = 'bond_asc' | 'bond_desc' | 'collection_asc' | 'collection_desc' | 'rarity_desc' | 'rarity_asc' | 'id_asc';
 
 export interface ServantPickerModalProps {
   open: boolean;
@@ -154,11 +157,13 @@ export function ServantFace({
   name,
   region,
   size = 44,
+  localOnly = false,
 }: {
   id: number;
   name: string;
   region: GameDataRegion;
   size?: number;
+  localOnly?: boolean;
 }) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -167,7 +172,7 @@ export function ServantFace({
     let alive = true;
     setFailed(false);
     setSrc(null);
-    void resolveMaafgoAssetUrl('servant', id, region).then((url) => {
+    void resolveMaafgoAssetUrl('servant', id, region, undefined, localOnly).then((url) => {
       if (!alive) return;
       if (url) setSrc(url);
       else setFailed(true);
@@ -175,7 +180,7 @@ export function ServantFace({
     return () => {
       alive = false;
     };
-  }, [id, region]);
+  }, [id, region, localOnly]);
 
   if (failed || !src) {
     return (
@@ -222,6 +227,10 @@ export function ServantPickerModal({
   const [classFilter, setClassFilter] = useState<string>('all');
   const [rarityFilter, setRarityFilter] = useState<number | 'all'>('all');
   const [sortBy, setSortBy] = useState<SortKey>('collection_asc');
+  const { snapshot } = useAccountLibrary(region, open && mode === 'multi');
+  const owned = useMemo(() => new Map(snapshot?.servants.map(row => [row.id, row])), [snapshot]);
+  const [onlyOwned, setOnlyOwned] = useState(false);
+  const [hideFull, setHideFull] = useState(false);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -231,6 +240,8 @@ export function ServantPickerModal({
           ? initialSelectedIds.slice(0, 1)
           : Array.from(new Set(initialSelectedIds.filter((id) => Number.isInteger(id) && id > 0))),
       );
+      setOnlyOwned(false);
+      setHideFull(false);
       setSearch('');
       setClassFilter('all');
       setRarityFilter('all');
@@ -265,6 +276,7 @@ export function ServantPickerModal({
   const filteredEntries = useMemo(() => {
     const kw = search.trim().toLowerCase();
     const list = allEntries.filter((item) => {
+      if (snapshot && !matchesOwnership(owned.get(item.id), onlyOwned, hideFull)) return false;
       if (classFilter !== 'all') {
         if (normalizeServantClassKey(item.className) !== classFilter) return false;
       }
@@ -290,6 +302,10 @@ export function ServantPickerModal({
     const sorted = [...list];
     sorted.sort((a, b) => {
       switch (sortBy) {
+        case 'bond_asc':
+        case 'bond_desc':
+          return compareBond(owned.get(a.id), owned.get(b.id), sortBy === 'bond_asc') ||
+            (a.collectionNo ?? a.id) - (b.collectionNo ?? b.id);
         case 'collection_desc': {
           const ca = a.collectionNo ?? -1;
           const cb = b.collectionNo ?? -1;
@@ -318,7 +334,7 @@ export function ServantPickerModal({
       }
     });
     return sorted;
-  }, [allEntries, search, classFilter, rarityFilter, sortBy]);
+  }, [allEntries, search, classFilter, rarityFilter, sortBy, snapshot, owned, onlyOwned, hideFull]);
 
   if (!open) return null;
 
@@ -416,7 +432,7 @@ export function ServantPickerModal({
                       <span className="text-[11px] font-bold text-accent tabular-nums">
                         #{idx + 1}
                       </span>
-                      <ServantFace id={id} name={name} region={region} size={26} />
+                      <ServantFace id={id} name={name} region={region} size={26} localOnly={!!snapshot} />
                       <span className="text-[12.5px] font-medium text-text-primary max-w-[112px] truncate">
                         {name}
                       </span>
@@ -495,6 +511,10 @@ export function ServantPickerModal({
               <option value="collection_desc">图鉴号降序</option>
               <option value="rarity_desc">星级从高到低</option>
               <option value="rarity_asc">星级从低到高</option>
+              {snapshot && <>
+                <option value="bond_desc">{t('account.bondDesc')}</option>
+                <option value="bond_asc">{t('account.bondAsc')}</option>
+              </>}
               <option value="id_asc">ID 升序</option>
             </select>
 
@@ -512,6 +532,13 @@ export function ServantPickerModal({
               </button>
             )}
           </div>
+
+          {snapshot && (
+            <div className="flex flex-wrap gap-4 text-[13px] text-text-secondary">
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={onlyOwned} onChange={e => setOnlyOwned(e.target.checked)} />{t('account.onlyOwned')}</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={hideFull} onChange={e => setHideFull(e.target.checked)} />{t('account.hideFull')}</label>
+            </div>
+          )}
 
           {/* Class filter chips */}
           <div className="flex items-center gap-1 flex-wrap" data-testid="servant-picker-class-filters">
@@ -599,6 +626,7 @@ export function ServantPickerModal({
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
               {filteredEntries.map((item) => {
+                const bond = owned.get(item.id)?.bond_level;
                 const selectedIdx = selectedIndexMap.get(item.id);
                 const isSelected = selectedIdx !== undefined;
                 return (
@@ -615,7 +643,8 @@ export function ServantPickerModal({
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <ServantFace id={item.id} name={item.name} region={region} size={44} />
+                      <ServantFace id={item.id} name={item.name} region={region} size={44} localOnly={!!snapshot} />
+                      {bond != null && <span className="absolute -bottom-1 -left-1 rounded bg-accent text-white px-1 text-[11px] font-medium">{t('account.badge')}{bond}</span>}
                       {isSelected && (
                         <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold flex items-center justify-center shadow-sm">
                           {mode === 'multi' ? selectedIdx + 1 : <Check className="w-3 h-3" />}

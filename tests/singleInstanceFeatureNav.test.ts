@@ -261,10 +261,12 @@ test('migration preserves duplicate-named tasks with different personal paramete
 });
 
 test('nav labels reflect renamed 重复刷取 and startFromTaskId + allowedTaskIds isolates cross-page execution', () => {
+  assert.deepEqual(nav.buildFeaturePageRunOptions([], 'account'), { allowedTaskIds: [] });
+  assert.equal(nav.isAllowedPersonalFeatureKey('构建个人从者礼装库', null), false);
   assert.equal(nav.getFeaturePageLabel('farming'), '重复刷取');
   assert.deepEqual(
     nav.FEATURE_NAV_ITEMS.map((item) => item.label),
-    ['重复刷取', '无限池', '友情与搓丸子', '更多'],
+    ['重复刷取', '无限池', '友情与搓丸子', '我的账号库', '更多'],
   );
 
   const inst = nav.buildFreshSingleInstance(MOCK_PI);

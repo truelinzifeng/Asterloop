@@ -8,25 +8,24 @@ import type {
 import { generateId, initializeAllOptionValues } from '@/stores/helpers';
 import { isTaskSelectedForRun, type TaskRunFilterOptions } from './taskRunFilter';
 
-export type FeaturePageId = 'farming' | 'lottery' | 'fp_ce' | 'more' | 'custom';
+export type FeaturePageId = 'farming' | 'lottery' | 'fp_ce' | 'account' | 'more' | 'custom';
 
 export interface FeatureNavItem {
-  id: 'farming' | 'lottery' | 'fp_ce';
+  id: 'farming' | 'lottery' | 'fp_ce' | 'account';
   label: string;
 }
 
-/** 侧栏上部固定三入口（不可移除） */
+/** 侧栏上部固定四入口（不可移除） */
 export const FIXED_FEATURE_NAV_ITEMS: readonly FeatureNavItem[] = [
   { id: 'farming', label: '重复刷取' },
   { id: 'lottery', label: '无限池' },
   { id: 'fp_ce', label: '友情与搓丸子' },
+  { id: 'account', label: '我的账号库' },
 ] as const;
 
-/** 兼容旧引用：四个标准导航标签 */
+/** 兼容旧引用：标准导航标签 */
 export const FEATURE_NAV_ITEMS: readonly { id: Exclude<FeaturePageId, 'custom'>; label: string }[] = [
-  { id: 'farming', label: '重复刷取' },
-  { id: 'lottery', label: '无限池' },
-  { id: 'fp_ce', label: '友情与搓丸子' },
+  ...FIXED_FEATURE_NAV_ITEMS,
   { id: 'more', label: '更多' },
 ] as const;
 
@@ -63,6 +62,7 @@ export function isValidFeaturePageId(value: unknown): value is FeaturePageId {
     value === 'farming' ||
     value === 'lottery' ||
     value === 'fp_ce' ||
+    value === 'account' ||
     value === 'more' ||
     value === 'custom'
   );
@@ -124,6 +124,7 @@ export const EXCLUDED_FROM_MORE_LIBRARY = new Set<string>([
   MAP_NAV_TASK_NAME,
   INTERLUDE_TASK_NAME,
   STRENGTHEN_TASK_NAME,
+  '构建个人从者礼装库',
   '编队与战斗编辑器',
   'BBC配置转Chaldea本地队伍',
   '截图',
@@ -174,7 +175,6 @@ const PREFERRED_LIBRARY_ORDER: readonly string[] = [
   '小活动',
   'Chaldea自动编队',
   '当前编队羁绊补齐',
-  '构建个人从者礼装库',
 ];
 
 /** 明确固定排在「更多」可见列表最后的功能键（移回时亦置底） */
@@ -427,7 +427,7 @@ export function buildFeaturePageRunOptions(
   tasks: SelectedTask[],
   pageId: FeaturePageId,
 ): TaskRunFilterOptions {
-  if (pageId === 'more' || pageId === 'custom') {
+  if (pageId === 'account' || pageId === 'more' || pageId === 'custom') {
     return { allowedTaskIds: [] };
   }
   const pageTasks = filterTasksForFeaturePage(tasks, pageId);
@@ -677,7 +677,8 @@ export function consolidateInstancesToSingle(
     farming: 0,
     lottery: 1,
     fp_ce: 2,
-    more: 3,
+    account: 3,
+    more: 4,
   };
   const selectedTasks = [...mergedTasks].sort(
     (a, b) => pageRank[getTaskFeaturePage(a.taskName)] - pageRank[getTaskFeaturePage(b.taskName)],

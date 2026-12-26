@@ -30,6 +30,7 @@ import {
   Repeat,
   Gift,
   Sparkles,
+  BookUser,
   Layers,
   Compass,
   Square,
@@ -445,9 +446,9 @@ export function TabBar({
     }
   }, [dragState.isDragging, handleMouseMove, handleMouseUp]);
 
-  // MaaFgo 单实例个人导航：上段固定三入口 + 中段可增减独立滚动区 + 下段「更多」+ 底部连接与工具
+  // MaaFgo 单实例个人导航：上段固定四入口 + 中段可增减独立滚动区 + 下段「更多」+ 底部连接与工具
   if (singleInstanceNav) {
-    const navIcon = (id: 'farming' | 'lottery' | 'fp_ce' | 'more') => {
+    const navIcon = (id: 'farming' | 'lottery' | 'fp_ce' | 'account' | 'more') => {
       switch (id) {
         case 'farming':
           return <Repeat className="feature-nav-icon feature-nav-icon--primary" aria-hidden="true" />;
@@ -455,6 +456,8 @@ export function TabBar({
           return <Gift className="feature-nav-icon feature-nav-icon--primary" aria-hidden="true" />;
         case 'fp_ce':
           return <Sparkles className="feature-nav-icon feature-nav-icon--primary" aria-hidden="true" />;
+        case 'account':
+          return <BookUser className="feature-nav-icon feature-nav-icon--primary" aria-hidden="true" />;
         case 'more':
           return <Layers className="feature-nav-icon" aria-hidden="true" />;
       }
@@ -573,7 +576,7 @@ export function TabBar({
           aria-orientation={vertical ? 'vertical' : 'horizontal'}
           className="flex-1 flex flex-col min-h-0"
         >
-          {/* 上段：固定三入口（视觉层级强化，不可移除） */}
+          {/* 上段：固定四入口（视觉层级强化，不可移除） */}
           <div className="mg-rail-primary-group shrink-0" data-testid="rail-primary-list">
             {FIXED_FEATURE_NAV_ITEMS.map((item) => {
               const isActive = activeFeaturePage === item.id;

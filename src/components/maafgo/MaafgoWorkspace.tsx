@@ -1,3 +1,4 @@
+import { AccountLibraryPage } from './AccountLibraryPage';
 import { useAppStore } from '@/stores/appStore';
 import { FarmingPage } from './FarmingPage';
 import { LotteryPage } from './LotteryPage';
@@ -16,6 +17,8 @@ export function MaafgoWorkspace() {
       return <LotteryPage />;
     case 'fp_ce':
       return <FpCePage />;
+    case 'account':
+      return <AccountLibraryPage />;
     case 'custom':
       return <CustomFeaturePage featureKey={activeCustomFeatureKey} />;
     case 'more':

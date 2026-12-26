@@ -10,9 +10,11 @@ from pathlib import Path
 try:
     from ..battle.data.chaldea_roster import SUPPORT_TYPES, is_empty_member, rotation_enabled, rotation_levels, validate_rotation
     from ..inventory_lock import inventory_lock
+    from ..account_library import read_private
 except ImportError:
     from battle.data.chaldea_roster import SUPPORT_TYPES, is_empty_member, rotation_enabled, rotation_levels, validate_rotation
     from inventory_lock import inventory_lock
+    from account_library import read_private
 
 
 _CUSTOM = Path(__file__).resolve().parent
@@ -102,11 +104,13 @@ def matches_rotation(settings: dict, level: int, full: bool, *, slot: int | None
 
 def _inventory(settings, region):
     """只有完整库存能排除未收录者。部分库存也能提供已收录者的羁绊，未知上限不推断已满。"""
-    if not _INVENTORY.is_file():
-        return None, set()
     try:
-        with inventory_lock(_INVENTORY.parent):
-            data = json.loads(_INVENTORY.read_text("utf-8-sig"))
+        data = read_private(region, planner=True)
+        if data is None:
+            if not _INVENTORY.is_file():
+                return None, set()
+            with inventory_lock(_INVENTORY.parent):
+                data = json.loads(_INVENTORY.read_text("utf-8-sig"))
     except TimeoutError as exc:
         raise ValueError("从者库正在更新，无法核对换人候选。请等构建或导入库存完成后重试。") from exc
     except (OSError, ValueError):

@@ -17,6 +17,7 @@
 pub mod types;
 pub mod utils;
 
+pub mod account;
 pub mod app_config;
 pub mod asterloop_update;
 pub mod battle_editor;

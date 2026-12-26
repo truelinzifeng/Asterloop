@@ -456,7 +456,7 @@ export interface SchedulePolicy {
   /** 单实例模式显式授权执行的任务 ID 列表（不依赖触发时停留在哪个功能页） */
   authorizedTaskIds?: string[];
   /** 授权来源功能页标识（仅用于界面展示） */
-  authorizedFeaturePage?: 'farming' | 'lottery' | 'fp_ce' | 'more' | 'custom';
+  authorizedFeaturePage?: 'farming' | 'lottery' | 'fp_ce' | 'account' | 'more' | 'custom';
 }
 
 // pre-action config

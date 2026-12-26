@@ -883,7 +883,7 @@ fn python_is_312_plus(program: &str, prefix_args: &[&str]) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn resolve_editor_python(exe_dir: &Path) -> Result<(String, Vec<String>), String> {
+pub(super) fn resolve_editor_python(exe_dir: &Path) -> Result<(String, Vec<String>), String> {
     let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
 
     #[cfg(windows)]
@@ -1439,7 +1439,7 @@ pub fn resolve_maafgo_asset_bytes(
     id: &str,
     region: Option<&str>,
 ) -> Option<(Vec<u8>, &'static str, &'static str)> {
-    super::game_data::resolve_maafgo_asset_with_source(kind, id, region)
+    super::game_data::resolve_maafgo_asset_with_source(kind, false, id, region)
 }
 
 pub use super::game_data::{BattleCatalogItem, BattleDisplayCatalog};
@@ -1463,9 +1463,12 @@ pub async fn get_maafgo_asset_data_url(
     kind: String,
     id: String,
     region: Option<String>,
+    local_only: Option<bool>,
 ) -> Option<String> {
     tokio::task::spawn_blocking(move || {
-        let (bytes, mime, _) = resolve_maafgo_asset_bytes(&kind, &id, region.as_deref())?;
+        let (bytes, mime, _) = super::game_data::resolve_maafgo_asset_with_source(
+            &kind, local_only.unwrap_or(false), &id, region.as_deref(),
+        )?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         Some(format!("data:{mime};base64,{b64}"))
     })

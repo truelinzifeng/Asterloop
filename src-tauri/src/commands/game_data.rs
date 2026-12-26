@@ -1141,6 +1141,7 @@ fn lookup_remote_image_url(region_dir: &Path, region: &str, kind: &str, key: &st
 /// 4. 未匹配 ID / 离线缺图返回 `None`（绝不猜测或捏造假图）。
 pub fn resolve_maafgo_asset_with_source(
     kind: &str,
+    local_only: bool,
     id: &str,
     region: Option<&str>,
 ) -> Option<(Vec<u8>, &'static str, &'static str)> {
@@ -1174,8 +1175,8 @@ pub fn resolve_maafgo_asset_with_source(
         }
     }
 
-    // 3. 按需联网补图（仅允许当前区服已校验索引中的白名单 URL）
-    if is_offline_forced() {
+    // 账号库不得根据持有情况联网补图。
+    if local_only || is_offline_forced() {
         return None;
     }
     let remote_url = lookup_remote_image_url(&region_dir, reg, kind, &key)?;

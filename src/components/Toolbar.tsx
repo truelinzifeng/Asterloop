@@ -1913,9 +1913,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (
         isSingleInstance &&
         detail?.source !== 'autostart' &&
-        latestBeforeStart.activeFeaturePage === 'more'
+        (latestBeforeStart.activeFeaturePage === 'more' || latestBeforeStart.activeFeaturePage === 'account')
       ) {
-        const msg = '当前位于功能库页面，无全局启动动作；请先将功能添加到左栏后进入对应页面执行。';
+        const msg = latestBeforeStart.activeFeaturePage === 'account'
+          ? t('account.noRun')
+          : '当前位于功能库页面，无全局启动动作；请先将功能添加到左栏后进入对应页面执行。';
         addLog(currentInstance.id, { type: 'info', message: msg });
         toast.info(msg);
         notifySettled(false);

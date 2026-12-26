@@ -405,6 +405,8 @@ pub fn run() {
             commands::battle_editor::ensure_battle_editor,
             commands::battle_editor::get_battle_editor_status,
             commands::battle_editor::stop_battle_editor,
+            commands::account::account_library,
+            commands::account::account_tools,
             commands::game_data::refresh_game_data,
             // 星回 Asterloop 自身更新器（Ed25519 验签 + 同步区外暂存 + 退出后安全替换）
             commands::asterloop_update::get_asterloop_update_status,

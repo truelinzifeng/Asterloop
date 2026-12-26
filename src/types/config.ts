@@ -209,7 +209,7 @@ export interface MxuConfig {
   /** MaaFgo 单实例功能导航是否已完成一次性初始化/无损合并 */
   singleInstanceMigrated?: boolean;
   /** 上次停留的功能导航页 */
-  lastFeaturePage?: 'farming' | 'lottery' | 'fp_ce' | 'more' | 'custom';
+  lastFeaturePage?: 'farming' | 'lottery' | 'fp_ce' | 'account' | 'more' | 'custom';
   /** 左栏中段已加入的自定义功能稳定键列表（与执行勾选完全分离） */
   pinnedFeatureKeys?: string[];
   /** 上次停留的自定义功能键（lastFeaturePage === 'custom' 时生效） */
