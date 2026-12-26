@@ -3204,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "mxu"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

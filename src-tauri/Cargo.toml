@@ -1,6 +1,6 @@
 [package]
 name = "mxu"
-version = "1.3.0"
+version = "1.4.0"
 description = "星回 Asterloop — FGO 个人工作台（基于 MaaFgo / MXU）"
 authors = ["truelinzifeng", "MXU & MaaFgo contributors"]
 edition = "2021"

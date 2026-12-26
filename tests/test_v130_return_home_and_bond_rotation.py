@@ -23,7 +23,7 @@ from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNTIME_ROOT = pathlib.Path(
-    os.environ.get("MAAFGO_RUNTIME_DIR", "/Users/linzifeng/Documents/Syncthing/MaaFgo")
+    os.environ.get("MAAFGO_RUNTIME_DIR", pathlib.Path.home() / "Documents/Syncthing/MaaFgo")
 )
 
 

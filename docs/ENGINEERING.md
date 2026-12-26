@@ -102,7 +102,7 @@ flowchart TD
 
 | 数据类型 | Windows 实际路径 | macOS 开发/预览路径 | 说明与保留规则 |
 | :--- | :--- | :--- | :--- |
-| 程序平铺目录 | `<Syncthing>\MaaFgo\Asterloop.exe` | `/Users/linzifeng/Documents/Syncthing/MaaFgo/`（同步源） | **严禁嵌套 `Asterloop/` 子目录**；更新/替换不触碰下方用户数据 |
+| 程序平铺目录 | `<Syncthing>\MaaFgo\Asterloop.exe` | `$HOME/Documents/Syncthing/MaaFgo/`（同步源） | **严禁嵌套 `Asterloop/` 子目录**；更新/替换不触碰下方用户数据 |
 | 个人主配置 | `<程序目录>\config\mxu-MaaFgo.json` | 同左（预览隔离时在 `~/Library/Application Support/MXU/config/`） | 保存任务参数、6 个星回扩展键与界面设置 |
 | 本地编队方案 | `<程序目录>\config\Battle\*.json` | 同左 | 编辑器读写与校验哈希来源；更新/回滚必须保留 |
 | 羁绊纪念截图 | `<程序目录>\debug\screencap\` | 同左 | 10–15 级新达成自动留图，前端「打开截图文件夹」直达（被 `.stignore` 排除同步） |
@@ -131,10 +131,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib bug_report
 cargo test --manifest-path src-tauri/Cargo.toml --lib taskbar_alert
 
 # Python 离线回放（终章满仓 3 场闭环 + 6 场景 + 回主界面与羁绊换人回归；需指向 v2.0.66 运行包）
-MAAFGO_RUNTIME_DIR=/Users/linzifeng/Documents/Syncthing/MaaFgo \
-  /Users/linzifeng/Documents/MaaFgo-dev/.venv/bin/python3 tests/test_finale_fullbox_resume_replay.py
-MAAFGO_RUNTIME_DIR=/Users/linzifeng/Documents/Syncthing/MaaFgo \
-  /Users/linzifeng/Documents/MaaFgo-dev/.venv/bin/python3 tests/test_v130_return_home_and_bond_rotation.py
+MAAFGO_RUNTIME_DIR=$HOME/Documents/Syncthing/MaaFgo \
+  python3 tests/test_finale_fullbox_resume_replay.py
+MAAFGO_RUNTIME_DIR=$HOME/Documents/Syncthing/MaaFgo \
+  python3 tests/test_v130_return_home_and_bond_rotation.py
 ```
 
 ### 2. Windows CI 打包与发布
@@ -142,7 +142,7 @@ MAAFGO_RUNTIME_DIR=/Users/linzifeng/Documents/Syncthing/MaaFgo \
 - 核对 CI 产物 `Asterloop-v<ver>-win-x86_64-portable.zip` 的 SHA-256 与 `asterloop-release-manifest.json.sig` Ed25519 验签通过后，再通过 `gh release create` 发布新标签（保留旧 Release）。
 
 ### 3. 平铺部署、外部备份与回退
-- **部署前必做外部备份**：先将整个 `/Users/linzifeng/Documents/Syncthing/MaaFgo/` 复制到 Syncthing 目录之外（例如 `/Users/linzifeng/Documents/MaaFgo-backup-<YYYYMMDD>-pre-<ver>/`）。
+- **部署前必做外部备份**：先将整个 `$HOME/Documents/Syncthing/MaaFgo/` 复制到 Syncthing 目录之外（例如 `$HOME/Documents/MaaFgo-backup-<YYYYMMDD>-pre-<ver>/`）。
 - **平铺替换规则**：用 Python `zipfile`（避免 macOS `/usr/bin/unzip` 中文文件名异常）解压 ZIP 到临时目录，剥离顶层 `Asterloop/` 后，仅覆盖运行文件，**严格跳过** `config/`、`debug/`、`logs/`、`cache/`、`history/`、`.stfolder`、`.stignore`、`.stversions`。核对最终可执行路径为 `.../MaaFgo/Asterloop.exe` 且 SHA-256 匹配 Manifest。
 - **快速回退**：退出 Windows 端程序，将外部备份中的运行文件（或整个目录，保留最新 `config/`）拷回 Syncthing 目录并核对 `Asterloop.exe` 哈希即可。
 
