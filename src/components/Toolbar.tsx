@@ -77,6 +77,7 @@ import { scheduleService } from '@/services/scheduleService';
 import { stopInstanceTasks } from '@/services/taskStopService';
 import { SHOW_RUN_LOGS_EVENT } from '@/services/runHistoryService';
 import { taskStartService, type TaskStartOptions } from '@/services/taskStartService';
+import { sendBugClientEvent } from '@/services/bugReportService';
 import { isTaskSelectedForRun, filterTasksForRun } from '@/utils/taskRunFilter';
 import {
   buildCustomFeatureRunPlan,
@@ -403,10 +404,29 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         log.warn(`实例 ${targetInstance.name}: ${message}`);
         addLog(targetId, { type: 'error', message });
         const latest = useAppStore.getState();
-        if (isSingleInstanceFeatureNav(latest.projectInterface) && latest.utilityPanel !== 'logs') {
-          toast.error(message);
-        }
         if (failureStage) maaService.reportTaskStartFailure(targetId, failureStage);
+        // 启动前失败（连接/资源/校验失败）同步写入独立故障日志并弹出居中故障提醒；
+        // 个人模式下不再叠弹 toast.error 避免重复通知；排除“已在运行中”的良性拦截。
+        if (reason !== t('taskList.autoConnect.alreadyRunning')) {
+          if (!isSingleInstanceFeatureNav(latest.projectInterface)) {
+            toast.error(message);
+          }
+          void sendBugClientEvent({
+            action: 'report_error',
+            instanceId: targetId,
+            taskName: targetTasks.find((tk) => tk.id === singleTaskId)?.taskName || '任务启动',
+            errorCode: failureStage ? `START_${failureStage.toUpperCase()}_FAILED` : 'START_PRECHECK_FAILED',
+            errorSummary: reason,
+            lastSuccessNode: '启动前检查',
+            waitingNode: failureStage === 'controller' ? '连接设备' : failureStage === 'resource' ? '加载资源' : '任务提交',
+            suggestion:
+              failureStage === 'controller'
+                ? '请检查模拟器是否运行、ADB 连接是否正常后重试。'
+                : '请查看故障详情并核对当前页面设置或资源目录。',
+          }).catch(() => {});
+        } else if (isSingleInstanceFeatureNav(latest.projectInterface)) {
+          toast.info(reason);
+        }
         onPhaseChange?.('idle');
         return false;
       };
@@ -1834,6 +1854,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
       const currentInstance = useAppStore.getState().getActiveInstance();
       if (!currentInstance) {
+        notifySettled(false);
+        return;
+      }
+      if (currentInstance.isRunning) {
+        toast.info('当前已有任务正在运行中，请先停止后再启动。');
         notifySettled(false);
         return;
       }

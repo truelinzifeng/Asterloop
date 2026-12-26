@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Bug, RefreshCw, FolderOpen, ScrollText, Network, Archive } from 'lucide-react';
+import { Bug, RefreshCw, FolderOpen, ScrollText, Network, Archive, AlertTriangle } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  exportBugIncident,
+  fetchBugReportState,
+  openBugDiagnosticsDir,
+} from '@/services/bugReportService';
 
 import { useAppStore } from '@/stores/appStore';
 import { maaService } from '@/services/maaService';
@@ -118,6 +124,33 @@ export function DebugSection() {
       await openDirectory(configPath);
     } catch (err) {
       loggers.ui.error('打开配置目录失败:', err);
+    }
+  };
+
+  const [exportingLatestBug, setExportingLatestBug] = useState(false);
+
+  const handleExportLatestBug = async () => {
+    setExportingLatestBug(true);
+    try {
+      const snap = await fetchBugReportState();
+      const latest = snap.incidents[0];
+      if (!latest) {
+        toast.info('当前暂无可导出的故障记录');
+        return;
+      }
+      const res = await exportBugIncident(latest.eventId, false);
+      toast.success(`已导出最近故障：${res.fileName}`, {
+        action: {
+          label: '打开目录',
+          onClick: () => {
+            void openBugDiagnosticsDir().catch(() => {});
+          },
+        },
+      });
+    } catch (err) {
+      toast.error(`导出最近故障失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExportingLatestBug(false);
     }
   };
 
@@ -245,6 +278,17 @@ export function DebugSection() {
           >
             <Archive className="w-4 h-4" />
             {t('debug.exportLogs')}
+          </button>
+          <button
+            type="button"
+            data-testid="settings-export-latest-bug-btn"
+            onClick={() => void handleExportLatestBug()}
+            disabled={exportingLatestBug}
+            className="flex items-center gap-2 px-3 py-2 text-sm bg-bg-tertiary hover:bg-bg-hover rounded-lg transition-colors disabled:opacity-50"
+            title="导出最近一次脱敏故障报告（不上传、仅本地保存）"
+          >
+            <AlertTriangle className="w-4 h-4 text-red-500" />
+            {exportingLatestBug ? '导出中...' : '导出最近故障'}
           </button>
         </div>
 

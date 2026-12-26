@@ -6,6 +6,7 @@ mod mxu_actions;
 pub mod screenshot_service;
 #[cfg(windows)]
 pub mod single_instance;
+pub mod taskbar_alert;
 mod tray;
 mod web_server;
 mod window_icon;
@@ -140,6 +141,7 @@ pub fn run() {
             // 先注册共享状态，再启动依赖这些状态的后台任务，避免启动竞态
             app.manage(ws_broadcast.clone());
             app.manage(app_config.clone());
+            commands::bug_report::init_on_startup(&app.handle());
 
             // 启动 HTTP Web 服务器（后台 tokio 任务，不阻塞 Tauri 启动）
             {
@@ -410,15 +412,33 @@ pub fn run() {
             commands::asterloop_update::set_asterloop_auto_update,
             commands::asterloop_update::set_asterloop_update_guards,
             commands::asterloop_update::request_asterloop_relaunch_update,
+            // 星回 Asterloop 独立故障诊断与 Asterloop-bug.log 管理
+            commands::bug_report::bug_report_get_state,
+            commands::bug_report::bug_report_mark_read,
+            commands::bug_report::bug_report_mark_all_read,
+            commands::bug_report::bug_report_open_dir,
+            commands::bug_report::bug_report_export_incident,
+            commands::bug_report::bug_report_client_event,
+            taskbar_alert::bug_report_resize_alert_window,
+            taskbar_alert::bug_report_sync_alert_ui,
         ])
         .on_window_event(|window, event| {
             match event {
-                #[cfg(target_os = "macos")]
                 tauri::WindowEvent::Focused(true) => {
+                    #[cfg(target_os = "macos")]
                     commands::notification::mark_macos_notifications_read();
+                    if window.label() == "main" {
+                        taskbar_alert::on_main_window_activated(window.app_handle());
+                    }
                 }
                 // 窗口关闭请求：检查是否最小化到托盘
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if window.label() == taskbar_alert::FAULT_ALERT_WINDOW_LABEL {
+                        // 独立故障窗口点击系统关闭时仅隐藏，保留未读状态直至明确点击「知道了」
+                        let _ = window.hide();
+                        api.prevent_close();
+                        return;
+                    }
                     let minimize_to_tray = tray::handle_close_requested(window.app_handle());
                     log::info!(
                         "[exit] Window '{}' close requested, minimize_to_tray={}",
@@ -427,10 +447,15 @@ pub fn run() {
                     );
                     if minimize_to_tray {
                         api.prevent_close();
+                    } else if window.label() == "main" {
+                        taskbar_alert::close_fault_window(window.app_handle());
                     }
                 }
                 // 窗口销毁时清理所有 agent 子进程
                 tauri::WindowEvent::Destroyed => {
+                    if window.label() != "main" {
+                        return;
+                    }
                     #[cfg(windows)]
                     window_icon::release_taskbar_icon(window.label());
                     log::info!(

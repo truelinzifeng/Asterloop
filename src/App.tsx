@@ -1,4 +1,6 @@
 import { FocusDialogs } from '@/components/FocusDialogs';
+import { FaultAlertOverlay } from '@/components/FaultAlertDialog';
+import { ensureBugReportSyncStarted, syncFaultAlertUi } from '@/services/bugReportService';
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   useAppStore,
@@ -347,11 +349,18 @@ function AppContent() {
 
   useEffect(() => {
     if (!singleInstanceNav) return;
+    ensureBugReportSyncStarted();
     const timer = window.setTimeout(() => {
       runAsterloopStartupUpdateCheck();
     }, 2500);
     return () => window.clearTimeout(timer);
   }, [singleInstanceNav]);
+
+  useEffect(() => {
+    if (loadingState !== 'success') return;
+    ensureBugReportSyncStarted();
+    void syncFaultAlertUi();
+  }, [loadingState]);
 
   useEffect(() => {
     if (!singleInstanceNav) return;
@@ -2145,6 +2154,7 @@ function AppContent() {
   const toaster = (
     <>
       <FocusDialogs />
+      <FaultAlertOverlay />
       <Toaster
         theme={resolveThemeMode(theme)}
         position="bottom-center"
@@ -2489,7 +2499,7 @@ function AppContent() {
                 </>
               )}
 
-              {/* 单实例精简壳：按需打开的设备连接 / 运行日志与历史记录浮层（单层标题 + 单关闭按钮，关闭后零布局占位） */}
+              {/* 单实例精简壳：仅保留按需打开的设备连接浮层（日志抽屉已移除，故障改为独立居中弹窗） */}
               {compactSingleInstanceShell && (
                 <>
                   {utilityPanel && (
@@ -2515,20 +2525,6 @@ function AppContent() {
                       <ConnectionPanel alwaysExpanded onClose={() => setUtilityPanel(null)} />
                     </div>
                   </div>
-
-                  {/* 运行日志与历史记录：仅点击左下角入口时按需挂载，关闭后完全卸载释放空间 */}
-                  {utilityPanel === 'logs' && (
-                    <div
-                      data-testid="utility-drawer-logs"
-                      role="dialog"
-                      aria-label="运行日志与历史记录"
-                      className="absolute left-3 bottom-3 top-3 z-40 w-[min(620px,calc(100%-24px))] flex flex-col rounded-xl border border-border bg-bg-secondary shadow-xl overflow-hidden"
-                    >
-                      <div className="flex-1 min-h-0 flex flex-col">
-                        <LogsPanel standalone onClose={() => setUtilityPanel(null)} />
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
             </div>

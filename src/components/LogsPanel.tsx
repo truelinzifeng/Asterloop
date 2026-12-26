@@ -26,6 +26,11 @@ import type { LogEntry } from '@/stores/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LogDivider, LogLine } from './LogLine';
 import { RunHistoryView } from './RunHistoryView';
+import { BugReportView } from './BugReportView';
+import {
+  getCachedBugReportSnapshot,
+  subscribeBugReportState,
+} from '@/services/bugReportService';
 
 const DEFAULT_VISIBLE_LOG_LIMIT = 500;
 const EXPANDED_LOG_LIMIT = 2000;
@@ -33,7 +38,7 @@ const BOTTOM_FOLLOW_THRESHOLD_PX = 24;
 
 const uiLog = loggers.ui;
 
-type LogsPanelView = 'logs' | 'history';
+type LogsPanelView = 'logs' | 'history' | 'bugs';
 
 export function LogsPanel({
   standalone = false,
@@ -51,8 +56,19 @@ export function LogsPanel({
   const [visibleLogLimit, setVisibleLogLimit] = useState(DEFAULT_VISIBLE_LOG_LIMIT);
   const [isAtTop, setIsAtTop] = useState(false);
   const [isExpandingLogs, setIsExpandingLogs] = useState(false);
-  const [view, setView] = useState<LogsPanelView>('logs');
+  const [unreadBugCount, setUnreadBugCount] = useState<number>(
+    () => getCachedBugReportSnapshot().unreadCount,
+  );
+  const [view, setView] = useState<LogsPanelView>(() =>
+    getCachedBugReportSnapshot().unreadCount > 0 ? 'bugs' : 'logs',
+  );
   const [showClearHistoryConfirm, setShowClearHistoryConfirm] = useState(false);
+
+  useEffect(() => {
+    return subscribeBugReportState((snap) => {
+      setUnreadBugCount(snap.unreadCount);
+    });
+  }, []);
 
   const {
     sidePanelExpanded,
@@ -273,11 +289,12 @@ export function LogsPanel({
       >
         <span className="inline-flex items-center gap-2 text-sm font-medium">
           <span className="inline-flex items-center gap-3" role="tablist">
-            {(['logs', 'history'] as const).map((tab) => (
+            {(['logs', 'history', 'bugs'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 role="tab"
+                data-testid={`logs-tab-${tab}`}
                 aria-selected={view === tab}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -285,18 +302,32 @@ export function LogsPanel({
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
                 className={clsx(
-                  'transition-colors',
+                  'inline-flex items-center gap-1 transition-colors cursor-pointer',
                   view === tab ? 'text-text-primary' : 'text-text-muted hover:text-text-secondary',
                 )}
               >
-                {tab === 'logs' ? t('logs.title') : t('logs.history.title')}
+                <span>
+                  {tab === 'logs'
+                    ? t('logs.title')
+                    : tab === 'history'
+                      ? t('logs.history.title')
+                      : '故障记录'}
+                </span>
+                {tab === 'bugs' && unreadBugCount > 0 && (
+                  <span
+                    data-testid="logs-tab-bugs-unread"
+                    className="min-w-[16px] h-[16px] px-1 rounded-full bg-error text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"
+                  >
+                    {unreadBugCount}
+                  </span>
+                )}
               </button>
             ))}
           </span>
           <BuiltinSkinDecor slot="logs" />
         </span>
         <div className="flex items-center gap-1.5">
-          {view === 'history' ? (
+          {view === 'bugs' ? null : view === 'history' ? (
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -388,7 +419,9 @@ export function LogsPanel({
         onScroll={view === 'logs' ? handleLogsScroll : undefined}
         onContextMenu={view === 'logs' ? handleContextMenu : undefined}
       >
-        {view === 'history' ? (
+        {view === 'bugs' ? (
+          <BugReportView />
+        ) : view === 'history' ? (
           activeInstanceId && <RunHistoryView instanceId={activeInstanceId} />
         ) : visibleLogs.length === 0 ? (
           <div className="h-full flex items-center justify-center text-text-muted">

@@ -200,12 +200,14 @@ class AutoBattleRepeatAction(CustomAction):
             stop_attach = (context.get_node_data(BOND_STOP_CONFIG_NODE) or {}).get("attach") or {}
             if _configure_rotation(root, inner_param, battle_count, attach, stop_attach=stop_attach):
                 battle_override["羁绊换人-调整编队"] = {"attach": {"use_current_formation": True}}
-            if attach.get("bond_rotation_mode") in ("custom", "off") or attach.get("bond_ten_plus_action"):
-                battle_override.setdefault("原生自动战斗入口", {})["attach"] = {
-                    "native_bond_rotation_overridden": True,
-                }
+            # 同关周回下无论采用本任务设置、沿用方案还是旧配置，均由 auto_battle_repeat 统一接管羁绊策略，
+            # 合并设置 native_bond_rotation_overridden=True（绝不覆写已有 attach 字段）。
+            battle_override.setdefault("原生自动战斗入口", {}).setdefault("attach", {})[
+                "native_bond_rotation_overridden"
+            ] = True
             # 仅在普通刷本的单场子任务禁用这两个顶层候选，避免每轮结算预取其 OCR；
-            # 同时收紧明显过长的纯等待固定延时（保留关键弹窗与羁绊确认）。
+            # 同时收紧纯结算翻页等待（保留「连续出击_继续」2000ms 与「进本-选择助战」1500ms 原值，
+            # 防止单帧全局空节点兜底或助战自循环在慢加载/满仓弹窗时竞态抢跑）。
             battle_override.update({
                 "剧情奖励-从者加入详情关闭": {"enabled": False},
                 "结算-已返回幕间列表": {"enabled": False},
@@ -215,8 +217,6 @@ class AutoBattleRepeatAction(CustomAction):
                 "剧情奖励-展示继续": {"post_delay": 500},
                 "结算推进_点击右上角": {"post_delay": 350},
                 "结算推进_点击右上角_继续": {"post_delay": 350},
-                "连续出击_继续": {"post_delay": 600},
-                "进本-选择助战": {"post_delay": 600},
             })
 
         success_count = 0
@@ -285,12 +285,20 @@ class AutoBattleRepeatAction(CustomAction):
                     round_override.update(_rotation_entry_override(context))
                     if resumed:
                         round_override["执行进本"]["next"] = [support_entry]
+                        if entry in (_NODE_FIRST_BATTLE, "原生自动战斗调度"):
+                            round_override["点击关卡"] = {"next": ["全局空节点"]}
+                elif resumed:
+                    # 仓满恢复已通过「终章-助战确认」停在助战选择页；
+                    # 无论本轮是第 1 场进本前重试还是第 2..N 场续刷，均直入进本流程且不重复点击关卡。
+                    support_entry = "进本流程"
+                    round_override["执行进本"] = {"next": [support_entry]}
+                    if entry in (_NODE_FIRST_BATTLE, "原生自动战斗调度"):
+                        round_override["点击关卡"] = {"next": ["全局空节点"]}
+                    if rotation is not None and rotation.completed:
+                        round_override["进本-编队处理"] = {"next": ["执行手动编队检查"]}
+                        round_override["手动编队检查完成"] = {"next": ["进本-点击队伍确认"]}
                 elif entry in (_NODE_NEXT_BATTLE, _NODE_LAST_BATTLE):
-                    if resumed:
-                        support_entry = "进本流程"
-                        round_override["执行进本"] = {"next": [support_entry]}
-                    else:
-                        round_override.update(_continuous_entry_override(context, check_inventory=check_inventory))
+                    round_override.update(_continuous_entry_override(context, check_inventory=check_inventory))
                     if rotation is not None and rotation.completed:
                         round_override["进本-编队处理"] = {"next": ["执行手动编队检查"]}
                         round_override["手动编队检查完成"] = {"next": ["进本-点击队伍确认"]}
@@ -401,15 +409,44 @@ class AutoBattleRepeatAction(CustomAction):
                 if not finale_inventory.recover(context):
                     last_error = "仓满处理未完成，请按上方提示处理后重试。"
                     break
+                # 回主界面变还再返回原关后需重新走编队确认页，清理可能残留的连续出击延续快照（保留茶壶记忆）
+                sessions.invalidate(root, token, "")
                 mfaalog.progress(f"已回到终章助战选择，继续剩余 {battle_count - success_count} 场。")
 
         stopped = save_bond_stop(context) if bond_stops.get(root) else None
         if stopped:
-            prefix = "条件达成停止" if stopped.reason in BOND_GOAL_REASONS else "羁绊检查停止"
+            is_goal_stop = stopped.reason in BOND_GOAL_REASONS
+            prefix = "条件达成停止" if is_goal_stop else "羁绊检查停止"
             display_text = html.escape(f"{prefix}：{stopped.display()}（本轮累计完成{success_count}场）")
+            if is_goal_stop:
+                try:
+                    context.run_task(
+                        "星回-阶段诊断",
+                        pipeline_override={
+                            "星回-阶段诊断": {
+                                "action": {"type": "DoNothing"},
+                                "pre_delay": 0,
+                                "post_delay": 0,
+                                "next": [],
+                                "on_error": [],
+                                "focus": {
+                                    "asterloop_stage": {
+                                        "stage": "羁绊处理",
+                                        "node": "结算-羁绊满停止",
+                                        "status": "succeeded",
+                                        "detail": stopped.reason,
+                                        "bond_goal_stop": True,
+                                        "active_label": "",
+                                    }
+                                },
+                            }
+                        },
+                    )
+                except Exception:
+                    pass
             context.override_pipeline({"bbc弹窗信息输出": {
                 "focus": {"Node.Recognition.Starting": display_text}}})
-            return CustomAction.RunResult(success=stopped.reason in BOND_GOAL_REASONS)
+            return CustomAction.RunResult(success=is_goal_stop)
         ok = not last_error and success_count == battle_count
         mfaalog.info(
             f"[auto_battle_repeat] end ok={ok} "

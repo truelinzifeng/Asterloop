@@ -1616,6 +1616,12 @@ pub fn run_task_impl(
                         msg,
                         detail,
                     );
+                    super::bug_report::on_maa_event(
+                        &app_for_sink,
+                        &instance_id_for_sink,
+                        msg,
+                        normalized.as_deref().unwrap_or(detail),
+                    );
                     emit_callback_event(
                         &app_for_sink,
                         &instance_id_for_sink,
@@ -1635,6 +1641,12 @@ pub fn run_task_impl(
                     }
                     // 遥测：把失败节点挂到任务 Span 下，形成失败链路
                     super::telemetry::on_node_event(&instance_id_for_context_sink, msg, detail);
+                    super::bug_report::on_maa_event(
+                        &app_for_context_sink,
+                        &instance_id_for_context_sink,
+                        msg,
+                        detail,
+                    );
                     super::focus::emit_context(
                         &app_for_context_sink,
                         &instance_id_for_context_sink,
@@ -1659,6 +1671,7 @@ pub fn run_task_impl(
         }
 
         let task_id = post_task_id(tasker, entry, pipeline_override)?;
+        super::bug_report::on_task_posted(app, instance_id, task_id, entry, pipeline_override);
 
         if !instance.task_ids.contains(&task_id) {
             instance.task_ids.push(task_id);
@@ -1791,6 +1804,7 @@ pub fn stop_task_impl(
 
         // Schedule cleanup even when all queued jobs are cancelled before they
         // start, since that path need not emit a Tasker.Task terminal callback.
+        super::bug_report::on_manual_stop_requested(instance_id);
         if running {
             tasker.unwrap().post_stop().map_err(|e| e.to_string())?;
         }

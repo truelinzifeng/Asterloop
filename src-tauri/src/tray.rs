@@ -103,6 +103,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    crate::taskbar_alert::on_main_window_activated(app);
 }
 
 /// 处理窗口关闭请求，返回 true 表示应该阻止关闭（最小化到托盘）

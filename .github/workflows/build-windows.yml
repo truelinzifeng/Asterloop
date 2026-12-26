@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Portable package version label (e.g. v1.3.0-rc.1)"
+        description: "Portable package version label (e.g. v1.3.0)"
         required: false
-        default: "v1.3.0-rc.1"
+        default: "v1.3.0"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
             $tag = "${{ github.event.inputs.release_version }}"
           } else {
-            $tag = "v1.3.0-rc.1"
+            $tag = "v1.3.0"
           }
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Resolved Asterloop release label: $tag"
@@ -72,6 +72,7 @@ jobs:
           npx tsc --noEmit
           npx tsx --test tests/round5FinaleNavGameData.test.ts
           npx tsx --test tests/v130BondCounterUpdater.test.ts
+          npx tsx --test tests/v130FaultAlertAndPolicy.test.ts
 
       - name: Build Asterloop Windows x64 Release executable
         run: pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc

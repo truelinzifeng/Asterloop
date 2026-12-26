@@ -347,6 +347,28 @@ pub async fn start_web_server(
             "/asterloop-update/relaunch",
             axum::routing::post(handle_request_asterloop_relaunch_update),
         )
+        // 星回 Asterloop 独立故障诊断与 Asterloop-bug.log REST 桥接
+        .route("/bug-report/state", get(handle_bug_report_get_state))
+        .route(
+            "/bug-report/mark-read",
+            axum::routing::post(handle_bug_report_mark_read),
+        )
+        .route(
+            "/bug-report/mark-all-read",
+            axum::routing::post(handle_bug_report_mark_all_read),
+        )
+        .route(
+            "/bug-report/open-dir",
+            axum::routing::post(handle_bug_report_open_dir),
+        )
+        .route(
+            "/bug-report/export",
+            axum::routing::post(handle_bug_report_export),
+        )
+        .route(
+            "/bug-report/client-event",
+            axum::routing::post(handle_bug_report_client_event),
+        )
         .with_state(state);
 
     // 主路由：API + 静态前端页面
@@ -1829,6 +1851,77 @@ async fn handle_stop_battle_editor() -> impl IntoResponse {
         )
             .into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BugMarkReadRequest {
+    event_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BugExportRequest {
+    event_id: String,
+    #[serde(default)]
+    is_test_data: Option<bool>,
+}
+
+async fn handle_bug_report_get_state() -> impl IntoResponse {
+    Json(crate::commands::bug_report::get_state_impl())
+}
+
+async fn handle_bug_report_mark_read(
+    State(state): State<WebState>,
+    Json(req): Json<BugMarkReadRequest>,
+) -> impl IntoResponse {
+    Json(crate::commands::bug_report::mark_read_impl(
+        Some(&state.app_handle),
+        &req.event_id,
+    ))
+}
+
+async fn handle_bug_report_mark_all_read(
+    State(state): State<WebState>,
+) -> impl IntoResponse {
+    Json(crate::commands::bug_report::mark_all_read_impl(Some(
+        &state.app_handle,
+    )))
+}
+
+async fn handle_bug_report_open_dir() -> impl IntoResponse {
+    match crate::commands::bug_report::open_diagnostics_dir_impl() {
+        Ok(path) => Json(serde_json::json!({ "path": path })).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_bug_report_export(Json(req): Json<BugExportRequest>) -> impl IntoResponse {
+    match crate::commands::bug_report::export_incident_impl(
+        &req.event_id,
+        req.is_test_data.unwrap_or(false),
+    ) {
+        Ok(res) => Json(res).into_response(),
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_bug_report_client_event(
+    State(state): State<WebState>,
+    Json(req): Json<crate::commands::bug_report::ClientBugEventInput>,
+) -> impl IntoResponse {
+    Json(crate::commands::bug_report::handle_client_event_impl(
+        Some(&state.app_handle),
+        req,
+    ))
 }
 
 #[cfg(test)]

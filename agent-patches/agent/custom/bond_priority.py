@@ -63,23 +63,32 @@ def inspection_slots(plan: dict, rotation: BondRotation) -> list[int]:
     ten_plus_triggered = rotation.max_seen or any(lv >= 10 for lv in hit_levels)
     nine_triggered = rotation.nine_seen or (9 in hit_levels)
 
+    ten_plus_hits = {lv for lv in hit_levels if lv >= 10}
+    # 仅当结算五栏已可靠识别出具体满绊号位，且本场未观测到超出该数量的 10+ 升级等级时，
+    # 才安全缩小到 max_slots，避免无谓逐位长按检查其余未满后排；证据不充分时仍全查。
+    reliable_max_slots = (
+        bool(rotation.max_slots)
+        and rotation.max_seen
+        and len(ten_plus_hits) <= len(rotation.max_slots)
+    )
+
     relevant: set[int] = set()
     if ten_plus_triggered:
         if rotation.ten_plus_action == "flame":
             flame_candidates = set(rotation.flame_slots)
-            if rotation.max_slots and not hit_levels:
+            if reliable_max_slots:
                 flame_candidates.intersection_update(rotation.max_slots)
             relevant.update(flame_candidates)
         elif rotation.ten_plus_action == "rotate":
             targets = set(rotation_targets(plan))
             if rotation.ten_plus_slots:
                 targets.intersection_update(rotation.ten_plus_slots)
-            if rotation.max_slots and not hit_levels:
+            if reliable_max_slots:
                 targets.intersection_update(rotation.max_slots)
             relevant.update(targets)
         elif rotation.ten_plus_action == "stop":
             stop_candidates = set(rotation.stop_slots or rotation.ten_plus_slots)
-            if rotation.max_slots and not hit_levels:
+            if reliable_max_slots:
                 stop_candidates.intersection_update(rotation.max_slots)
             relevant.update(stop_candidates)
         else:
@@ -89,7 +98,7 @@ def inspection_slots(plan: dict, rotation: BondRotation) -> list[int]:
             settings = plan.get("maaBondRotation")
             if targets and settings and settings.get("replaceMax"):
                 maxima.update(targets)
-            if rotation.max_slots and not hit_levels:
+            if reliable_max_slots:
                 maxima.intersection_update(rotation.max_slots)
             relevant.update(maxima)
 

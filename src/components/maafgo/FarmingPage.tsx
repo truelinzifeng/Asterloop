@@ -53,6 +53,10 @@ import {
   type UnifiedBondTenPlusAction,
 } from '@/services/maafgoFarmingService';
 import { formatFarmingProgressDisplay } from '@/utils/farmingProgressTracker';
+import {
+  getCachedBugReportSnapshot,
+  subscribeBugReportState,
+} from '@/services/bugReportService';
 import { OptionEditor } from '@/components/OptionEditor';
 import { FeaturePageShell } from './FeaturePageShell';
 import { BattleEditorEmbed } from './BattleEditorEmbed';
@@ -96,6 +100,14 @@ export function FarmingPage() {
   const setFarmingConfirmOpen = useAppStore((s) => s.setFarmingConfirmOpen);
   const setBattleEditorDirty = useAppStore((s) => s.setBattleEditorDirty);
   const farmingProgress = useAppStore((s) => s.farmingProgress);
+  const [activeStageLabel, setActiveStageLabel] = useState<string | null>(
+    () => getCachedBugReportSnapshot().activeStageLabel ?? null,
+  );
+  useEffect(() => {
+    return subscribeBugReportState((snap) => {
+      setActiveStageLabel(snap.activeStageLabel ?? null);
+    });
+  }, []);
   const farmingMode = useAppStore((s) => s.farmingMode);
   const setFarmingMode = useAppStore((s) => s.setFarmingMode);
   const finaleQuestOrderConfirmed = useAppStore((s) => s.finaleQuestOrderConfirmed);
@@ -1853,6 +1865,15 @@ export function FarmingPage() {
             className="mg-input w-16 text-center font-semibold tabular-nums"
           />
           <span className="text-[15px] font-medium text-text-secondary leading-none">场</span>
+          {isRunning && activeStageLabel && (
+            <span
+              data-testid="footer-running-stage"
+              className="ml-1.5 px-2 py-0.5 rounded-full text-[11.5px] font-medium bg-accent/12 text-accent truncate max-w-[168px]"
+              title={activeStageLabel}
+            >
+              {activeStageLabel}
+            </span>
+          )}
         </div>
 
         <span className="h-6 w-px bg-border/80 hidden sm:inline-block" aria-hidden="true" />

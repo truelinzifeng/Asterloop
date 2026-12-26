@@ -31,7 +31,6 @@ import {
   Gift,
   Sparkles,
   Layers,
-  ScrollText,
   Compass,
   Square,
   CornerUpRight,
@@ -91,7 +90,6 @@ export function TabBar({
   const [asterloopUpdate, setAsterloopUpdate] = useState<AsterloopUpdateStatus>(() =>
     getCachedAsterloopUpdateStatus(),
   );
-
   useEffect(() => {
     return subscribeAsterloopUpdateStatus(() => {
       setAsterloopUpdate(getCachedAsterloopUpdateStatus());
@@ -144,8 +142,6 @@ export function TabBar({
     instanceConnectionError,
     instanceResourceLoaded,
     selectedResource,
-    instanceLogs,
-    instanceTaskStatus,
   } = useAppStore();
 
   const singleInstanceNav = isSingleInstanceFeatureNav(projectInterface);
@@ -547,11 +543,6 @@ export function TabBar({
       ? `连接异常：${connError}（点击打开连接设置）`
       : `${connPrimaryText} · ${connSecondaryText}（点击打开连接设置）`;
 
-    const activeLogs = activeId ? (instanceLogs[activeId] ?? []) : [];
-    const hasLogError =
-      (activeId && instanceTaskStatus[activeId] === 'Failed') ||
-      activeLogs.some((entry) => entry.type === 'error');
-
     return (
       <div
         data-skin-slot="tabs"
@@ -722,31 +713,8 @@ export function TabBar({
           </div>
         )}
 
-        {/* 底部/右侧精简工具区：保留运行日志、更新、明暗切换与设置 */}
+        {/* 底部/右侧精简工具区：仅保留更新铃铛、明暗切换与设置（均匀排布；故障改为独立居中弹窗与任务栏提醒） */}
         <div data-skin-slot="tabs-tools" className="flex items-center gap-1 px-2">
-          {vertical && (
-            <button
-              type="button"
-              data-testid="nav-logs-btn"
-              data-active={utilityPanel === 'logs'}
-              aria-expanded={utilityPanel === 'logs'}
-              onClick={() => toggleUtilityPanel('logs')}
-              className={clsx(
-                'relative p-2 rounded-md transition-colors cursor-pointer',
-                utilityPanel === 'logs' ? 'bg-white/20 text-white' : 'hover:bg-bg-hover',
-              )}
-              title={hasLogError ? '运行日志与历史记录（存在异常记录）' : '运行日志与历史记录'}
-            >
-              <ScrollText className="w-4 h-4 text-text-secondary" />
-              {hasLogError && utilityPanel !== 'logs' && (
-                <span
-                  className="absolute top-1 right-1 w-2 h-2 rounded-full bg-error"
-                  aria-label="存在异常日志"
-                />
-              )}
-            </button>
-          )}
-
           {hasUpdateBadge && (
             <button
               ref={bellButtonRef}

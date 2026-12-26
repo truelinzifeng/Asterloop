@@ -264,10 +264,10 @@ export interface AppState {
   // 全局 UI 状态
   showAddTaskPanel: boolean;
   setShowAddTaskPanel: (show: boolean) => void;
-  /** 按需浮层面板（单实例精简布局下的设备连接 / 运行日志与历史记录，默认关闭不落盘） */
-  utilityPanel: 'connection' | 'logs' | null;
-  setUtilityPanel: (panel: 'connection' | 'logs' | null) => void;
-  toggleUtilityPanel: (panel: 'connection' | 'logs') => void;
+  /** 按需浮层面板（单实例精简布局下的设备连接，默认关闭不落盘） */
+  utilityPanel: 'connection' | null;
+  setUtilityPanel: (panel: 'connection' | null) => void;
+  toggleUtilityPanel: (panel: 'connection') => void;
   /** 应用内战斗编辑器实时脏状态（用于切页/关闭防丢稿提醒） */
   battleEditorDirty: boolean;
   setBattleEditorDirty: (dirty: boolean) => void;
