@@ -307,7 +307,7 @@ function makeFarmingInstance(overrides?: SelectedTask['optionValues']): {
   return { inst, farmingTask };
 }
 
-test('validateFarmingState enforces 1-999 battleCount, valid scheme file, and allows direct current-team mode', () => {
+test('validateFarmingState enforces 1-999 battleCount, valid scheme file, and blocks direct current-team mode', () => {
   const { farmingTask } = makeFarmingInstance({
     [farming.FARMING_OPT.BATTLE_COUNT]: { type: 'input', values: { battle_count: '0' } },
     [farming.FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: true },
@@ -364,7 +364,7 @@ test('validateFarmingState enforces 1-999 battleCount, valid scheme file, and al
   farmingTask.optionValues[farming.FARMING_OPT.USE_CHALDEA] = { type: 'switch', value: false };
   assert.equal(
     farming.validateFarmingState(farming.readFarmingState(farmingTask), SAMPLE_SCHEMES),
-    null,
+    farming.localTeamRequired(),
   );
 });
 

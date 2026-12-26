@@ -174,7 +174,8 @@ test('统一羁绊规则：只开喂梦火（未开换人、无候选名单）�
     enabled: true,
     optionValues: {
       [FARMING_OPT.BATTLE_COUNT]: { type: 'input', values: { battle_count: '20' } },
-      [FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: false },
+      [FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: true },
+      [FARMING_OPT.CHALDEA_SOURCE]: {type:'input',values:{chaldea_import_source:'team.json'}},
       [BOND_TEN_PLUS_ACTION_OPT_KEY]: { type: 'select', caseName: 'flame' },
       [BOND_TEN_PLUS_LEVELS_OPT_KEY]: { type: 'input', values: { ten_plus_levels: '' } },
       [BOND_NINE_ACTION_OPT_KEY]: { type: 'select', caseName: 'off' },
@@ -191,7 +192,7 @@ test('统一羁绊规则：只开喂梦火（未开换人、无候选名单）�
   assert.equal(viewState.bondPolicy.nineAction, 'off');
   assert.equal(viewState.bondPolicy.hasLegacyConflict, false);
   // 无需开启换人或填写候选名单即可通过校验
-  assert.equal(validateFarmingState(viewState, [], { mode: 'finale' }), null);
+  assert.equal(validateFarmingState(viewState, undefined, { mode: 'finale' }), null);
 
   // 模拟终章基础 override（含 finale_inventory_check 与 battle_count）经过 guard 深合并
   const baseOverride = JSON.stringify([
@@ -291,6 +292,8 @@ test('统一羁绊规则：9 级换人与 10+ 喂梦火可共存且互不拦截'
     taskName: '芥雏子学姐连续代打',
     enabled: true,
     optionValues: {
+      [FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: true },
+      [FARMING_OPT.CHALDEA_SOURCE]: {type:'input',values:{chaldea_import_source:'team.json'}},
       [FARMING_OPT.BATTLE_COUNT]: { type: 'input', values: { battle_count: '5' } },
       [BOND_TEN_PLUS_ACTION_OPT_KEY]: { type: 'select', caseName: 'flame' },
       [BOND_NINE_ACTION_OPT_KEY]: { type: 'select', caseName: 'rotate' },
@@ -378,4 +381,54 @@ test('草稿修改和子项初始化与原配置隔离，待机计数不沿用�
   assert.deepEqual(draft.child, {type:'select', caseName:'a'});
   const ended = {...tracker.beginFarmingProgressRun(12), completedCount:12, ended:true};
   assert.equal(tracker.formatFarmingProgressDisplay(ended, 5, false).fullText, '0 / 5 场');
+});
+
+test('shared edits preserve independent plans, conflicts, queues and temporary overrides', () => {
+  const k=farming.FARMING_OPT;
+  const ids=Array.from({length:22},(_,i)=>101+i).join(',');
+  const tasks:SelectedTask[]=[farming.FARMING_TASK_NAME,farming.FINALE_TASK_NAME].map((taskName,i)=>({
+    taskName,id:String(i),enabled:true,optionValues:{
+      [k.CHALDEA_SOURCE]:{type:'input',values:{chaldea_import_source:i+'.json'}},
+      [k.BATTLE_COUNT]:{type:'input',values:{battle_count:i?'200':'20'}},
+      [k.BOND_ROTATION_CANDIDATES]:{type:'input',values:{servant_ids:i?ids:''}},
+    }}));
+  const draft=farming.editFarmingDraft(tasks[0].optionValues,k.APPLE,{type:'select',caseName:'gold'},{});
+  const diff=farming.farmingChanges(tasks[0].optionValues,draft);
+  assert.equal(tasks[0].optionValues[k.APPLE],undefined);
+  const saved=farming.applyFarmingEdits(tasks,'0',{...diff,[k.BATTLE_COUNT]:{type:'input',values:{battle_count:'15'}}},{});
+  assert.equal(farming.readFarmingState(saved[1]).appleType,'gold');
+  assert.deepEqual(saved.map(task=>farming.readFarmingState(task).battleCount),['15','200']);
+  assert.equal(farming.readFarmingState(saved[1]).bondPolicy.customCandidateIds.length,22);
+  const mirrored=farming.applyFarmingEdits(saved,'1',{[k.BOND_ROTATION_CANDIDATES]:saved[1].optionValues[k.BOND_ROTATION_CANDIDATES]},{});
+  assert.equal(farming.readFarmingState(mirrored[0]).bondPolicy.customCandidateIds.join(','),ids);
+  assert.deepEqual(mirrored.map(task=>farming.readFarmingState(task).schemeSource),['0.json','1.json']);
+});
+test('front row requires new consent, filters support without erasing consent, empty blocks',()=>{
+  const k=farming.FARMING_OPT;
+  const scheme={enabled:true,replaceMax:true,replaceLevels:[9],slots:[1,2,3,4],servantIds:[42],ownSlots:[1,2,4]};
+  const resolve=supportPolicy.resolveUnifiedBondPolicy;
+  assert.deepEqual(resolve({},scheme).nineSlots,[4]);
+  const values={[k.BOND_FRONT_NINE]:{type:'checkbox' as const,caseNames:['slot2','slot3']}};
+  assert.deepEqual(resolve(values,scheme).nineSlots,[2,4]);
+  assert.deepEqual(resolve(values,{...scheme,ownSlots:[3,4]}).nineSlots,[3,4]);
+  assert.deepEqual(resolve(values,scheme).tenPlusSlots,[4]);
+  const task:SelectedTask={taskName:farming.FARMING_TASK_NAME,id:'n',enabled:true,optionValues:{
+    ...values,[k.BOND_NINE_UNIFIED_SLOTS]:{type:'checkbox',caseNames:[]}}};
+  const wire=supportPolicy.applyPersonalModePipelineGuards('[]',task,scheme);
+  assert.equal(supportPolicy.validatePersonalModeTaskSafety(task,wire,undefined,scheme).safe,false);
+});
+
+test('temporary off overrides explicit rotation without disabling independent stop or erasing long lists',()=>{
+  const k=farming.FARMING_OPT;
+  const raw:SelectedTask['optionValues']={
+    [k.BOND_NINE_ACTION]:{type:'select',caseName:'rotate'},
+    [k.BOND_TEN_PLUS_ACTION]:{type:'select',caseName:'stop'},
+    [k.BOND_ROTATION_CANDIDATES]:{type:'input',values:{servant_ids:'1,2,3,4,5,6,7'}},
+  };
+  const disabled=farming.editRunDraft(raw,k.BOND_ROTATION,{type:'select',caseName:'off'},{});
+  assert.equal(supportPolicy.resolveUnifiedBondPolicy(disabled).nineAction,'off');
+  assert.equal(supportPolicy.resolveUnifiedBondPolicy(disabled).tenPlusAction,'stop');
+  assert.equal(supportPolicy.resolveUnifiedBondPolicy(raw).nineAction,'rotate');
+  const draft=farming.editRunDraft(raw,k.BOND_ROTATION_CAND_1,{type:'select',caseName:'8'},{});
+  assert.deepEqual(supportPolicy.resolveUnifiedBondPolicy(draft).customCandidateIds,[8,2,3,4,5,6,7]);
 });

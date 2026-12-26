@@ -376,10 +376,10 @@ test('Suite A1: Pillar Battle v2.0.66 supports all 7 non-empty 3★/4★/5★ co
     'chaldea_url',
   );
   assert.equal(farming.isLocalSchemeFilename('finale-3t-valid.json'), true);
-  // Bare team ID must pass validateFarmingState even when not in local schemes[]
+  // Legacy IDs stay recognizable but cannot start a personal run.
   assert.equal(
     farming.validateFarmingState({ ...fState, useScheme: true, schemeSource: '77210' }, SAMPLE_SCHEMES),
-    null,
+    farming.localTeamRequired(),
   );
   // Missing local .json MUST be rejected (never silently swapped to another team!)
   assert.ok(
@@ -691,7 +691,8 @@ test('Suite A6: Expball auto-feed servant/level validation & Pillar Battle Bond 
     optionValues: {
       [farming.FINALE_OPT.BATTLE_MODE]: { type: 'select', caseName: 'native' },
       [farming.FARMING_OPT.BATTLE_COUNT]: { type: 'input', values: { battle_count: '20' } },
-      [farming.FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: false },
+      [farming.FARMING_OPT.USE_CHALDEA]: { type: 'switch', value: true },
+      [farming.FARMING_OPT.CHALDEA_SOURCE]: { type:'input', values:{chaldea_import_source:'finale-3t-valid.json'} },
       [farming.FARMING_OPT.BOND_ROTATION]: { type: 'select', caseName: 'custom' },
       [farming.FARMING_OPT.BOND_ROTATION_TRIGGERS]: { type: 'checkbox', caseNames: [] },
       [farming.FARMING_OPT.BOND_ROTATION_LEVELS]: {

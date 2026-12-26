@@ -97,7 +97,7 @@ import {
   validatePersonalModeTaskSafety,
 } from '@/utils/supportSearchPolicy';
 import {
-  FARMING_OPT,
+  FARMING_OPT, manualFarmingTask, localTeamRequired,
   FARMING_TASK_NAME,
   FINALE_TASK_NAME,
   readFarmingState,
@@ -598,7 +598,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       const effectiveTasks = safeCompatibleTasks.map((task) => {
         const overridden = applyRunOptionOverrides(task);
         return isPersonalMode
-          ? sanitizeTaskForPersonalMode(overridden, projectInterface, finalePolicy)
+          ? sanitizeTaskForPersonalMode(manualFarmingTask(overridden), projectInterface, finalePolicy)
           : overridden;
       });
 
@@ -607,7 +607,12 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         for (const task of effectiveTasks) {
           if (![FARMING_TASK_NAME, FINALE_TASK_NAME].includes(task.taskName)) continue;
           const { useScheme, schemeSource } = readFarmingState(task);
-          if (!useScheme || !isLocalSchemeFilename(schemeSource)) continue;
+          if (!useScheme || !isLocalSchemeFilename(schemeSource)) return failStart(localTeamRequired());
+          const source = safeCompatibleTasks.find((item) => item.id === task.id);
+          if (source && readFarmingState(source).formationMode === '自动') {
+            useAppStore.getState().setTaskOptionValue(targetId, task.id, FARMING_OPT.FORMATION_MODE, { type: 'select', caseName: '手动' });
+            toast.info(t('farmingDesk.manual'), { id: 'manual-formation' });
+          }
           try {
             const scheme = options?.confirmedScheme ?? (await listBattleSchemes())
               .find((item) => item.filename === schemeSource.trim());
@@ -1279,7 +1284,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           specialTask: ReturnType<typeof getMxuSpecialTask>;
         }
         const runnableTasks: RunnableTask[] = [];
-        for (const selectedTask of compatibleTasks) {
+        for (const selectedTask of effectiveTasks) {
           // pretask 不进入 Tasker 队列，已在连接 Controller 前单独执行
           if (isPretaskName(selectedTask.taskName)) {
             continue;
@@ -1316,10 +1321,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               selectedTask.taskName;
             registerEntryTaskName(taskDef.entry, taskDisplayName);
 
-            const overriddenTask = applyRunOptionOverrides(selectedTask);
-            const effectiveTask = isPersonalMode
-              ? sanitizeTaskForPersonalMode(overriddenTask, projectInterface, finalePolicy)
-              : overriddenTask;
+            const effectiveTask = selectedTask;
             return {
               entry: taskDef.entry,
               pipeline_override: buildEffectiveOverride(effectiveTask),
@@ -1338,7 +1340,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         if (isPersonalMode) {
           for (let i = 0; i < taskConfigs.length; i++) {
             const safety = validatePersonalModeTaskSafety(
-              sanitizeTaskForPersonalMode(applyRunOptionOverrides(runnableTasks[i].selectedTask), projectInterface, finalePolicy),
+              runnableTasks[i].selectedTask,
               taskConfigs[i].pipeline_override,
               finalePolicy,
               rotations.get(runnableTasks[i].selectedTask.id),
@@ -1402,6 +1404,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           ? useAppStore.getState().farmingProgress
           : null;
         if (farmingRunnable) {
+          const {appleType,useTeapot}=readFarmingState(farmingRunnable.selectedTask);
           const rawCount = farmingRunnable.selectedTask.optionValues?.[FARMING_OPT.BATTLE_COUNT];
           const parsedCount =
             rawCount?.type === 'input'
@@ -1409,7 +1412,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               : 1;
           useAppStore
             .getState()
-            .beginFarmingProgress(Number.isFinite(parsedCount) && parsedCount >= 1 ? parsedCount : 1);
+            .beginFarmingProgress(Number.isFinite(parsedCount) && parsedCount >= 1 ? parsedCount : 1,undefined,{appleType,useTeapot});
         }
 
         // 若本次为前置地图导航串联，先登记本次 runToken（仅投递导航任务，不投递目标任务）；

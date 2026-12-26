@@ -133,7 +133,7 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict) -> BondBatc
     nine_triggered = rotation.nine_seen or (9 in hit_levels)
 
     if nine_triggered and rotation.nine_action == "rotate":
-        hits = [i for i in readings if i >= 4 and readings[i][0] == 9]
+        hits = [i for i in readings if readings[i][0] == 9]
         if len(hits) > 1:
             raise ValueError("多个候选号位均为羁绊 9 级，无法确认本场新升级者。已停止，未换人或消耗梦火。")
 

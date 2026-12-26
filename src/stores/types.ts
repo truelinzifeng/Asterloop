@@ -276,7 +276,7 @@ export interface AppState {
   setFarmingConfirmOpen: (open: boolean) => void;
   /** 重复刷取真实场次计数状态（切页不丢、停止保留、下一轮启动重置） */
   farmingProgress: FarmingProgressState;
-  beginFarmingProgress: (targetCount: number, runId?: string) => void;
+  beginFarmingProgress: (targetCount: number, runId?: string, supplies?: FarmingProgressState['supplies']) => void;
   restoreFarmingProgress: (snapshot: FarmingProgressState) => void;
   attachFarmingProgressTaskId: (maaTaskId: number) => void;
   applyFarmingCallback: (message: string, details: FarmingCallbackLike) => void;

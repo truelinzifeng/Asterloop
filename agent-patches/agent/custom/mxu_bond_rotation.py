@@ -162,7 +162,7 @@ def resolve_rotation_plan(attach: dict, share: dict | None) -> dict | None:
     conditions = [attach.get("bond_rotation_" + key, False) for key in ("max", "nine")]
     flags = [attach.get(f"bond_rotation_slot_{i}", False) for i in range(1, 7)]
     if any(type(value) is not bool for value in conditions + flags):
-        raise ValueError("无法读取换人条件或号位。请在「本任务设置」中重新勾选「触发条件」和「参与号位」。")
+        raise ValueError("无法读取换人条件或号位。请在「自定义名单」中重新勾选「触发条件」和「参与号位」。")
     levels = _parse_custom_levels(attach)
     if not conditions[0] and not levels:
         raise ValueError("已选择候选从者，但尚未设置何时换人。请在「触发条件」里至少勾选「满绊」或任一指定等级（9–15 级）。")
@@ -261,7 +261,9 @@ def resolve_unified_bond_policy(
         label="9 级处理号位",
     )
     if nine_action == "rotate":
-        nine_slots = explicit_nine_slots or rot_slots or (4, 5, 6)
+        nine_slots = explicit_nine_slots if "bond_nine_slots" in attach else tuple(i for i in rot_slots if i > 3)
+        if not nine_slots:
+            raise ValueError("9 级换人未授权有效号位，请核对后重新选择。")
         stop_nine = False
     elif nine_action == "stop":
         nine_slots = explicit_nine_slots or (1, 2, 3, 4, 5, 6)
@@ -295,7 +297,9 @@ def resolve_unified_bond_policy(
     elif ten_plus_action == "rotate":
         effective_flames = ()
         stop_slots = ()
-        ten_plus_slots = explicit_ten_slots or rot_slots or (4, 5, 6)
+        ten_plus_slots = explicit_ten_slots if "bond_ten_plus_slots" in attach else tuple(i for i in rot_slots if i > 3)
+        if not ten_plus_slots:
+            raise ValueError("10 级及以上换人未授权有效号位，请核对后重新选择。")
         if not rot_active:
             raise ValueError("已选择 10 级及以上「换人」，但尚未配置可用的候选从者。请先添加候选名单或改选其他策略。")
         effective_levels = list(ten_plus_levels)

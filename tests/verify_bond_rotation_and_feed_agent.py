@@ -235,6 +235,25 @@ def main():
         assert len(final_shots) == 1, f"Final battle hit MUST still save screenshot, got {final_shots}"
 
         from battle.runtime.bond_stop_state import BondRotation
+        front = {**attach_lvl10, "bond_nine_action":"rotate", "bond_nine_slots":[2,3,4],
+                 "bond_ten_plus_action":"rotate", "bond_ten_plus_slots":[1], "bond_ten_plus_levels":[10]}
+        resolved_front = mbr.resolve_unified_bond_policy(front,make_team_plan()).share
+        check = BondRotation(resolved_front, nine_action="rotate",nine_seen=True,nine_slots=(2,3,4),
+                             ten_plus_action="rotate",ten_plus_slots=(1,),ten_plus_levels=(10,),matched_levels=(9,10))
+        assert bond_priority.inspection_slots(resolved_front,check)==[1,2,4]
+        assert bond_priority.decide_batch(resolved_front,check,{1:(10,11),2:(9,10),4:(7,10)}).replace==[1,2]
+        try:
+            bond_priority.decide_batch(resolved_front,check,{1:(10,11),2:(9,10),4:(9,10)})
+            raise AssertionError("ambiguous front/back nine")
+        except ValueError as exc:
+            assert "9 级" in str(exc)
+        for key in ("bond_nine_slots","bond_ten_plus_slots"):
+            try:
+                mbr.resolve_unified_bond_policy({**front,key:[]},make_team_plan())
+                raise AssertionError("empty rotation authorization")
+            except ValueError:
+                pass
+
         mixed = mbr.resolve_unified_bond_policy({
             **attach_lvl10, "bond_nine_action": "rotate", "bond_nine_slots": [4],
             "bond_ten_plus_action": "rotate", "bond_ten_plus_slots": [6],

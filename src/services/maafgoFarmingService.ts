@@ -1,3 +1,5 @@
+import { t } from 'i18next';
+import zhCN from '@/i18n/locales/zh-CN';
 import { initializeAllOptionValues } from '@/stores/helpers';
 import { getSelectedCasesWithOptions } from '@/utils/optionHelpers';
 import { invoke } from '@tauri-apps/api/core';
@@ -12,7 +14,7 @@ import { isTauri } from '@/utils/paths';
 import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { filterTasksForRun, isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import {
-  applyPersonalModePipelineGuards,
+  applyPersonalModePipelineGuards, FRONT_TEN, FRONT_NINE,
   BOND_NINE_ACTION_OPT_KEY,
   BOND_NINE_SLOTS_OPT_KEY,
   BOND_ROTATION_CANDIDATES_OPT_KEY,
@@ -20,7 +22,7 @@ import {
   BOND_TEN_PLUS_ACTION_OPT_KEY,
   BOND_TEN_PLUS_SLOTS_OPT_KEY,
   BOND_TEN_PLUS_LEVELS_OPT_KEY,
-  resolveUnifiedBondPolicy,
+  resolveUnifiedBondPolicy, parseOrderedCandidateIdsFromValues,
   sanitizeTaskForPersonalMode,
   type UnifiedBondNineAction,
   type UnifiedBondPolicyState,
@@ -107,6 +109,7 @@ export const FARMING_OPT = {
   APPLE: '吃苹果',
   APPLE_FALLBACK: '消耗完后吃其他苹果',
   TEAPOT: '原生自动战斗是否使用茶壶',
+  BOND_FRONT_TEN: FRONT_TEN, BOND_FRONT_NINE: FRONT_NINE,
   BOND_ROTATION: '满羁绊自动换人',
   BOND_ROTATION_TRIGGERS: '换人触发条件',
   BOND_ROTATION_SLOTS: '参与换人号位',
@@ -579,6 +582,7 @@ export interface CustomBondRotationState {
 }
 
 export interface SchemeBondRotationSummary {
+  ownSlots?: number[];
   enabled: boolean;
   replaceMax: boolean;
   replaceLevels: number[];
@@ -589,8 +593,13 @@ export interface SchemeBondRotationSummary {
 export function parseSchemeBondRotation(
   scheme: BattleSchemeSummary | null | undefined,
 ): SchemeBondRotationSummary | null {
-  const raw = scheme?.bondRotationRaw;
-  if (!raw || typeof raw !== 'object') return null;
+  if (!scheme) return null;
+  const ownSlots = scheme.slots?.length === 6
+    ? scheme.slots.filter(slot => slot.svtId && !slot.isSupport).map(slot => slot.index+1)
+    : undefined;
+  const raw = scheme.bondRotationRaw;
+  if (!raw || typeof raw !== 'object') return ownSlots ?
+    {ownSlots,enabled:false,slots:[4,5,6],replaceMax:false,replaceLevels:[],servantIds:[]} : null;
   const enabled = raw.enabled === true;
   const replaceMax = raw.replaceMax === true;
   const levelSet = new Set<number>();
@@ -619,7 +628,7 @@ export function parseSchemeBondRotation(
     enabled: enabled && servantIds.length > 0,
     replaceMax,
     replaceLevels: Array.from(levelSet).sort((a, b) => a - b),
-    slots: slots.length > 0 ? Array.from(new Set(slots)).sort((a, b) => a - b) : [4, 5, 6],
+    ownSlots, slots: Array.from(new Set(slots)).sort((a, b) => a - b),
     servantIds,
   };
 }
@@ -875,6 +884,112 @@ export function editFarmingDraft(
   return next;
 }
 
+type FarmingValues = Record<string, OptionValue>;
+// The modal also exposes upstream nested rotation fields. Translate explicit
+// edits before computing the review, never let a cached unified field mask them.
+export function editRunDraft(values:FarmingValues,key:string,value:OptionValue,
+  definitions:NonNullable<ProjectInterface['option']>) {
+  const k = FARMING_OPT;
+  const next = editFarmingDraft(values,key,value,definitions);
+  if (key===k.BOND_ROTATION && value.type==='select' && value.caseName==='off') {
+    const ten = values[k.BOND_TEN_PLUS_ACTION], nine = values[k.BOND_NINE_ACTION];
+    if (ten?.type==='select' && ten.caseName==='rotate')
+      next[k.BOND_TEN_PLUS_ACTION]={type:'select',caseName:'none'};
+    if (nine?.type==='select' && nine.caseName==='rotate')
+      next[k.BOND_NINE_ACTION]={type:'select',caseName:'off'};
+  }
+  if (key===k.BOND_ROTATION_SLOTS && value.type==='checkbox') {
+    const policy=resolveUnifiedBondPolicy(values);
+    // A legacy single selector can only change the primary rule, never both.
+    if (policy.tenPlusAction==='rotate') next[k.BOND_TEN_PLUS_SLOTS]=value;
+    else if (policy.nineAction==='rotate') next[k.BOND_NINE_UNIFIED_SLOTS]=value;
+  }
+  if ([k.BOND_ROTATION_CAND_1,k.BOND_ROTATION_CAND_2,k.BOND_ROTATION_CAND_3,k.BOND_ROTATION_EXTRA].some(item=>item===key)) {
+    const ids=parseOrderedCandidateIdsFromValues(values);
+    const keys=[k.BOND_ROTATION_CAND_1,k.BOND_ROTATION_CAND_2,k.BOND_ROTATION_CAND_3];
+    const legacy={...next};
+    delete legacy[k.BOND_ROTATION_CANDIDATES];
+    keys.forEach((candidate,index)=>{
+      if (key!==candidate) legacy[candidate]={type:'select',caseName:String(ids[index]??'none')};
+    });
+    if(key!==k.BOND_ROTATION_EXTRA)
+      legacy[k.BOND_ROTATION_EXTRA]={type:'input',values:{bond_rotation_extra:ids.slice(3).join(',')}};
+    next[k.BOND_ROTATION_CANDIDATES]={type:'input',values:{servant_ids:parseOrderedCandidateIdsFromValues(legacy).join(',')}};
+  }
+  return next;
+}
+
+export function farmingChanges(before: FarmingValues, after: FarmingValues): FarmingValues {
+  return Object.fromEntries(Object.entries(after).filter(([key,value]) =>
+    JSON.stringify(before[key]) !== JSON.stringify(value)));
+}
+
+// Only a user edit enters here. Read/selection never migrates one task over the other.
+export function applyFarmingEdits(tasks: SelectedTask[], id: string, edits: FarmingValues,
+  definitions: NonNullable<ProjectInterface['option']>): SelectedTask[] {
+  const active = tasks.find(task => task.id === id);
+  if (!active) return tasks;
+  const peerName = active.taskName === FARMING_TASK_NAME ? FINALE_TASK_NAME : FARMING_TASK_NAME;
+  const peer = tasks.find(task => task.taskName === peerName);
+  let values = active.optionValues;
+  for (const [key, value] of Object.entries(edits)) {
+    values = editFarmingDraft(values, key, value, definitions);
+  }
+  const shared: FarmingValues = {};
+  const k = FARMING_OPT;
+  const groups = [
+    [k.APPLE, k.APPLE_FALLBACK], [k.TEAPOT], [k.SKIP_STORY],
+    [k.SUPPORT_WITH_SCHEME, k.SUPPORT_FALLBACK], [k.STRATEGY],
+    [k.BOND_ROTATION_SOURCE,k.BOND_ROTATION_CANDIDATES,k.BOND_ROTATION_EXTRA,
+      k.BOND_ROTATION_CAND_1,k.BOND_ROTATION_CAND_2,k.BOND_ROTATION_CAND_3],
+  ];
+  for (const roots of groups) {
+    const keys = new Set<string>(roots);
+    for (const key of keys) {
+      if (!definitions[key] || !values[key]) continue;
+      for (const selected of getSelectedCasesWithOptions(definitions[key], values[key])) {
+        selected.option?.forEach(child => keys.add(child));
+      }
+    }
+    if ([...keys].some(key => key in edits)) {
+      for (const key of keys) if (values[key]) shared[key] = values[key];
+    }
+  }
+  for (const [name,key] of Object.entries(k)) {
+    if (name.startsWith('BOND_') && edits[key]) shared[key] = edits[key];
+  }
+  // On explicit activation only, seed an absent custom list. Never overwrite a saved
+  // list (including an explicitly cleared one), or copy a scheme-derived list.
+  const mode = edits[k.BOND_ROTATION];
+  if (peer && mode?.type==='select' && mode.caseName==='custom' && !edits[k.BOND_ROTATION_CANDIDATES]) {
+    const ids = parseOrderedCandidateIdsFromValues(values);
+    const other = parseOrderedCandidateIdsFromValues(peer.optionValues);
+    const list = (items:number[]): OptionValue => ({type:'input',values:{servant_ids:items.join(',')}});
+    if (!ids.length && !values[k.BOND_ROTATION_CANDIDATES] && other.length) {
+      values = {...values,[k.BOND_ROTATION_CANDIDATES]:list(other)};
+    }
+    if (!other.length && !peer.optionValues[k.BOND_ROTATION_CANDIDATES] && ids.length) {
+      shared[k.BOND_ROTATION_CANDIDATES]=list(ids);
+    }
+  }
+  return tasks.map(task => {
+    if (task === active) return {...task, optionValues: values};
+    if (task !== peer || !Object.keys(shared).length) return task;
+    return {...task, optionValues: {...task.optionValues,...shared}};
+  });
+}
+
+export function localTeamRequired() {
+  return t('farmingDesk.select') || zhCN.farmingDesk.select;
+}
+
+export function manualFarmingTask(task: SelectedTask): SelectedTask {
+  if (task.taskName !== FARMING_TASK_NAME && task.taskName !== FINALE_TASK_NAME) return task;
+  return { ...task, optionValues: { ...task.optionValues,
+    [FARMING_OPT.FORMATION_MODE]: { type: 'select', caseName: '手动' },
+  }};
+}
+
 export function readFarmingState(
   task: SelectedTask | undefined,
   schemeRot?: SchemeBondRotationSummary | null,
@@ -1115,15 +1230,10 @@ export function validateFarmingState(
   if (!/^\d+$/.test(raw) || !Number.isFinite(count) || count < 1 || count > 999) {
     return '刷取场数需为 1–999 的正整数';
   }
-  if (state.useScheme) {
+  {
     const src = state.schemeSource.trim();
     const kind = classifyChaldeaSource(src);
-    if (kind === 'empty') {
-      return '已启用编队方案，请先选择一份有效方案或切换为「直接用游戏当前队伍」';
-    }
-    if (kind === 'invalid') {
-      return `无法识别的编队来源「${src}」，请选择本地 .json 方案或输入有效的 Chaldea 队伍 ID / chaldea.center 分享链接`;
-    }
+    if (!state.useScheme || kind !== 'local_json') return localTeamRequired();
     if (schemes && kind === 'local_json') {
       const matched = schemes.find((s) => s.filename === src);
       if (!matched) {
@@ -1146,10 +1256,10 @@ export function validateFarmingState(
   }
   if (policy.tenPlusAction === 'rotate') {
     if (policy.tenPlusSlots.length === 0) {
-      return '已选择 10 级及以上「换人」，请至少勾选 4、5、6 号位之一';
+      return '已选择 10 级及以上「换人」，请至少勾选一个自有从者号位';
     }
     if (policy.rotationSource === 'custom' && policy.customCandidateIds.length === 0) {
-      return '已选择 10 级及以上「换人（本任务设置）」，请先点击「＋」添加备选换上场从者';
+      return '已选择 10 级及以上「换人（自定义名单）」，请先点击「＋」添加备选换上场从者';
     }
     if (policy.rotationSource === 'inherit' && policy.effectiveCandidateIds.length === 0) {
       return '已选择 10 级及以上「换人（沿用方案）」，但当前编队方案未配置备选名单，请先编辑方案或点击「转为本任务修改」';
@@ -1157,10 +1267,10 @@ export function validateFarmingState(
   }
   if (policy.nineAction === 'rotate') {
     if (policy.nineSlots.length === 0) {
-      return '已开启「9 级换人」，请至少勾选 4、5、6 号位之一';
+      return '已开启「9 级换人」，请至少勾选一个自有从者号位';
     }
     if (policy.rotationSource === 'custom' && policy.customCandidateIds.length === 0) {
-      return '已开启「9 级换人（本任务设置）」，请先点击「＋」添加备选换上场从者';
+      return '已开启「9 级换人（自定义名单）」，请先点击「＋」添加备选换上场从者';
     }
     if (policy.rotationSource === 'inherit' && policy.effectiveCandidateIds.length === 0) {
       return '已开启「9 级换人（沿用方案）」，但当前编队方案未配置备选名单，请先编辑方案或点击「转为本任务修改」';
@@ -1298,7 +1408,7 @@ export function buildFarmingSubmissionPlan(params: {
     .filter((t) => t.id !== farmingTask.id && isTaskSelectedForRun(t))
     .map((t) => t.customName || t.taskName);
 
-  let preparedTask = sanitizeTaskForPersonalMode(farmingTask, projectInterface, {
+  let preparedTask = sanitizeTaskForPersonalMode(manualFarmingTask(farmingTask), projectInterface, {
     finaleSell5Confirmed,
     finaleQuestOrderConfirmed,
     finaleStartLocation,
@@ -1354,9 +1464,7 @@ export function buildFarmingSubmissionPlan(params: {
     Boolean(matchedScheme) &&
     schemes.filter((s) => s.displayName === matchedScheme!.displayName).length > 1;
 
-  const schemeDisplayLabel = !state.useScheme
-    ? '直接用游戏当前队伍'
-    : matchedScheme
+  const schemeDisplayLabel = matchedScheme
       ? hasDuplicateDisplayName
         ? `${matchedScheme.displayName} (${matchedScheme.filename})`
         : matchedScheme.displayName
@@ -1417,7 +1525,7 @@ export function buildFarmingSubmissionPlan(params: {
       return `留图 + 喂 1 个普通梦火（${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}，不自动改换人）`;
     }
     if (policy.tenPlusAction === 'rotate') {
-      const srcLabel = policy.rotationSource === 'inherit' ? '沿用方案' : '本任务设置';
+      const srcLabel = policy.rotationSource === 'inherit' ? '沿用方案' : '自定义名单';
       const inheritMax = policy.rotationSource === 'inherit' && schemeRot?.replaceMax &&
         !sanitizedTask.optionValues?.[FARMING_OPT.BOND_TEN_PLUS_ACTION];
       const trigger = policy.tenPlusLevels.length

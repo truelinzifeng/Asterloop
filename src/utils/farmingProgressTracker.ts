@@ -48,6 +48,7 @@ export interface BufferedFarmingEvent {
 }
 
 export interface FarmingProgressState {
+  supplies?: {appleType: import('@/services/maafgoFarmingService').AppleCaseName; useTeapot:boolean};
   runId: string | null;
   targetCount: number | null;
   completedCount: number | null;

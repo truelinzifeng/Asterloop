@@ -401,7 +401,7 @@ class _RotationEdit(CompleteBondFormation):
             "羁绊换人-确认页打开详情",
             "started",
             f"核对号位 {slots}",
-            active_label="正在核对后排",
+            active_label="正在核对羁绊号位",
         )
         self._invalidate_layout_cache()
         limit_readings = inspect_bond_limits(self.context, slots, controller=self.controller, confirm=True)
@@ -495,7 +495,7 @@ class _RotationEdit(CompleteBondFormation):
                 "羁绊换人-调整编队",
                 "started",
                 "进入队伍确认页并核对当前阵容",
-                active_label="正在核对后排",
+                active_label="正在核对羁绊号位",
             )
             self._init_paths()
             self._set_targets(rotation.plan)

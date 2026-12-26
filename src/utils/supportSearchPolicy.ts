@@ -1,3 +1,4 @@
+import zhCN from '@/i18n/locales/zh-CN';
 /**
  * 个人模式执行安全约束与助战持续刷新策略
  *
@@ -217,7 +218,10 @@ export const BOND_NINE_SLOTS_OPT_KEY = '羁绊9级号位';
 export type UnifiedBondTenPlusAction = 'none' | 'flame' | 'rotate' | 'stop';
 export type UnifiedBondNineAction = 'off' | 'rotate' | 'stop';
 
+export const FRONT_TEN = '羁绊前排换人授权10';
+export const FRONT_NINE = '羁绊前排换人授权9';
 export interface SchemeBondRotationLike {
+  ownSlots?: number[];
   enabled: boolean;
   replaceMax: boolean;
   replaceLevels: number[];
@@ -229,10 +233,10 @@ export interface UnifiedBondPolicyState {
   tenPlusAction: UnifiedBondTenPlusAction;
   /** 可选指定等级筛选（10–15）；空数组表示 10–15 全匹配。只限制额外动作，不限制 10–15 留图 */
   tenPlusLevels: number[];
-  /** 10+ 策略的号位（喂梦火/停止用 1–6，换人用 4–6） */
+  /** 10+ 策略的号位（喂梦火/停止用 1–6，换人用 1–6） */
   tenPlusSlots: number[];
   nineAction: UnifiedBondNineAction;
-  /** 9 级策略的号位（换人用 4–6，停止用 1–6） */
+  /** 9 级策略的号位（换人用 1–6，停止用 1–6） */
   nineSlots: number[];
   /** 换人候选来源（沿用方案 / 本任务设置），仅在需要换人时生效 */
   rotationSource: 'inherit' | 'custom';
@@ -446,6 +450,10 @@ export function resolveUnifiedBondPolicy(
     }
   }
 
+  // Old plans may list six slots although the previous client only authorized the back row.
+  const authorized = (key: string, slot: number) =>
+    slot > 3 || parseSlotNumsFromCheckbox(vals, key, []).includes(slot);
+  const own = (slot: number) => schemeRot?.ownSlots?.includes(slot) ?? true;
   let tenPlusSlots: number[] = [];
   if (tenPlusAction === 'flame') {
     tenPlusSlots = bondFlameSlots;
@@ -454,21 +462,21 @@ export function resolveUnifiedBondPolicy(
   } else if (tenPlusAction === 'rotate') {
     const inherited = rotationSource === 'custom' ? rotCustomSlots : (schemeRot?.slots ?? [4, 5, 6]);
     tenPlusSlots = parseSlotNumsFromCheckbox(vals, BOND_TEN_PLUS_SLOTS_OPT_KEY, inherited)
-      .filter((s) => s >= 4 && s <= 6);
+      .filter(slot => authorized(FRONT_TEN,slot));
   }
 
   const nineFallback = nineAction === 'stop' ? bondNineStopSlots
     : rotationSource === 'custom' ? rotCustomSlots : (schemeRot?.slots ?? [4, 5, 6]);
   const nineSlots = nineAction === 'off' ? [] :
     parseSlotNumsFromCheckbox(vals, BOND_NINE_SLOTS_OPT_KEY, nineFallback)
-      .filter((slot) => nineAction !== 'rotate' || slot >= 4);
+      .filter((slot) => nineAction !== 'rotate' || authorized(FRONT_NINE,slot));
 
   return {
     tenPlusAction,
     tenPlusLevels,
-    tenPlusSlots,
+    tenPlusSlots: tenPlusSlots.filter(own),
     nineAction,
-    nineSlots,
+    nineSlots: nineSlots.filter(own),
     rotationSource,
     customCandidateIds,
     effectiveCandidateIds,
@@ -763,6 +771,10 @@ export function validatePersonalModeTaskSafety(
   // 3.5 羁绊梦火/冲突安全校验：存在未解决旧冲突或梦火未授权号位时阻止启动
   if (task.taskName === '芥雏子学姐连续代打' || task.taskName === '终章') {
     const policy = resolveUnifiedBondPolicy(task.optionValues, schemeRot);
+    if ((policy.tenPlusAction !== 'none' && !policy.tenPlusSlots.length) ||
+        (policy.nineAction !== 'off' && !policy.nineSlots.length)) {
+      return { safe:false, reason: zhCN.farmingDesk.own };
+    }
     if (policy.hasLegacyConflict) {
       return {
         safe: false,
@@ -777,6 +789,8 @@ export function validatePersonalModeTaskSafety(
       return { safe: false, reason: '本地方案与羁绊指令不一致，请重新确认。' };
     }
     if (policy.tenPlusAction === 'rotate' || policy.nineAction === 'rotate') {
+      if (schemeRot && !policy.effectiveCandidateIds.length)
+        return {safe:false, reason:zhCN.farmingDesk.reserves+' · '+zhCN.farmingDesk.choose};
       if (repeatAttach.bond_rotation_mode !== policy.rotationSource ||
           repeatAttach.bond_ten_plus_action !== policy.tenPlusAction ||
           repeatAttach.bond_nine_action !== policy.nineAction ||

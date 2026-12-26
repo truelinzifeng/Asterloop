@@ -1689,3 +1689,40 @@ html.dark .mg-warn-box {
     max-width: 100%;
   }
 }
+
+
+.mg-rule-summary {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-primary);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.mg-rule-summary:not(:disabled) { cursor: pointer; }
+.mg-rule-summary:hover:not(:disabled) { border-color: var(--color-accent); }
+.mg-position-rule {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+  background: color-mix(in srgb,var(--color-accent) 9%,transparent);
+  color: var(--color-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  border-radius: 3px;
+  padding: 1px 3px;
+}
+[data-testid="bond-backup-queue-section"] .mg-bond-avatar-grid { max-height: 156px; }
+
+[data-testid="confirm-bond-candidates"] .mg-bond-avatar-grid--sm {
+  max-height: 124px;
+  overflow: hidden;
+}
+[data-testid="confirm-bond-candidates"][data-expanded="true"] .mg-bond-avatar-grid--sm {
+  max-height: none;
+}

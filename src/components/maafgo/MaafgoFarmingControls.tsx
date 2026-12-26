@@ -1,3 +1,5 @@
+import { t } from 'i18next';
+import type { UnifiedBondPolicyState } from '@/services/maafgoFarmingService';
 import { useEffect, useRef, useState } from 'react';
 import { Ban, Check, ChevronUp, Sparkles, UserRound } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
@@ -68,13 +70,7 @@ export function MaafgoAssetImg({
   }
 
   return (
-    <img
-      src={src}
-      alt={alt}
-      className={className}
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
+    <img src={src} alt={alt} className={className} loading="lazy" onError={() => setFailed(true)} />
   );
 }
 
@@ -140,14 +136,28 @@ export function ApplePopoverPicker({
               kind="apple"
               id={currentOpt.assetId}
               alt={currentOpt.label}
-              className={testIdPrefix === 'footer' ? 'w-6 h-6 object-contain' : 'w-5 h-5 object-contain'}
+              className={
+                testIdPrefix === 'footer' ? 'w-6 h-6 object-contain' : 'w-5 h-5 object-contain'
+              }
               fallback={<span className="mg-apple-dot" data-kind={currentOpt.value} />}
             />
           ) : (
-            <Ban className={testIdPrefix === 'footer' ? 'w-4.5 h-4.5 text-text-muted' : 'w-4 h-4 text-text-muted'} />
+            <Ban
+              className={
+                testIdPrefix === 'footer'
+                  ? 'w-4.5 h-4.5 text-text-muted'
+                  : 'w-4 h-4 text-text-muted'
+              }
+            />
           )}
         </span>
-        <span className={testIdPrefix === 'footer' ? 'text-[14.5px] font-medium text-text-primary whitespace-nowrap' : 'text-[13.5px] font-medium text-text-primary whitespace-nowrap'}>
+        <span
+          className={
+            testIdPrefix === 'footer'
+              ? 'text-[14.5px] font-medium text-text-primary whitespace-nowrap'
+              : 'text-[13.5px] font-medium text-text-primary whitespace-nowrap'
+          }
+        >
           {getAppleShortLabel(value)}
         </span>
         <ChevronUp
@@ -233,6 +243,7 @@ export function TeapotToggle({ checked, onChange, disabled = false, testId }: Te
 }
 
 interface TeamPreviewStripProps {
+  policy?: UnifiedBondPolicyState;
   scheme: BattleSchemeSummary | null;
   compact?: boolean;
 }
@@ -241,7 +252,7 @@ interface TeamPreviewStripProps {
  * 一行小队预览（前三后三区分 + 真实本地从者头像/礼装图/御主礼装 + 助战标记 + 空位）：
  * 缺图时显示可识别名称或 #ID，绝不捏造头像或错位补齐。
  */
-export function TeamPreviewStrip({ scheme, compact = false }: TeamPreviewStripProps) {
+export function TeamPreviewStrip({ scheme, policy, compact = false }: TeamPreviewStripProps) {
   const instance = useAppStore((s) => s.getActiveInstance());
   const selectedResource = useAppStore((s) => s.selectedResource);
   const projectInterface = useAppStore((s) => s.projectInterface);
@@ -267,6 +278,26 @@ export function TeamPreviewStrip({ scheme, compact = false }: TeamPreviewStripPr
 
   const renderSlot = (slot: (typeof slots)[number]) => {
     const isEmpty = !slot.svtId && !slot.isSupport;
+    const tags: string[] = [];
+    if (policy && !isEmpty && !slot.isSupport && !policy.hasLegacyConflict) {
+      if (policy.nineSlots.includes(slot.index + 1) && policy.nineAction !== 'off')
+        tags.push('9' + t(policy.nineAction === 'stop' ? 'farmingDesk.stop' : 'farmingDesk.swap'));
+      if (policy.tenPlusSlots.includes(slot.index + 1) && policy.tenPlusAction !== 'none') {
+        const level =
+          policy.tenPlusLevels.join('/') ||
+          (policy.tenPlusAction === 'stop' ? '10+' : t('farmingDesk.max'));
+        tags.push(
+          level +
+            t(
+              policy.tenPlusAction === 'rotate'
+                ? 'farmingDesk.swap'
+                : policy.tenPlusAction === 'flame'
+                  ? 'farmingDesk.lantern'
+                  : 'farmingDesk.stop',
+            ),
+        );
+      }
+    }
     const servantInvalid = isInvalidServantId(slot.svtId);
     const equipInvalid = isInvalidEquipId(slot.equipId);
     const servantName = slot.svtId
@@ -303,7 +334,10 @@ export function TeamPreviewStrip({ scheme, compact = false }: TeamPreviewStripPr
               revision={catalogRev}
               className="w-full h-full object-cover"
               fallback={
-                <div className="mg-team-slot__fallback" data-testid={`team-slot-fallback-${slot.index}`}>
+                <div
+                  className="mg-team-slot__fallback"
+                  data-testid={`team-slot-fallback-${slot.index}`}
+                >
                   <UserRound className="w-3.5 h-3.5 opacity-60 shrink-0" />
                   <span className="truncate w-full text-center px-0.5">{servantName}</span>
                 </div>
@@ -350,6 +384,11 @@ export function TeamPreviewStrip({ scheme, compact = false }: TeamPreviewStripPr
           )}
         </div>
 
+        {tags.map((tag) => (
+          <span key={tag} className="mg-position-rule">
+            {tag}
+          </span>
+        ))}
         {!compact && (
           <div className="mg-team-slot__name" title={servantName}>
             {isEmpty ? '空位' : servantName}

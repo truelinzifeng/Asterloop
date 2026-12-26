@@ -1459,8 +1459,8 @@ export const useAppStore = create<AppState>()(
     farmingConfirmOpen: false,
     setFarmingConfirmOpen: (open) => set({ farmingConfirmOpen: open }),
     farmingProgress: INITIAL_FARMING_PROGRESS,
-    beginFarmingProgress: (targetCount, runId) =>
-      set({ farmingProgress: beginFarmingProgressRun(targetCount, runId) }),
+    beginFarmingProgress: (targetCount, runId, supplies) =>
+      set({ farmingProgress: {...beginFarmingProgressRun(targetCount, runId),supplies} }),
     restoreFarmingProgress: (snapshot) => set({ farmingProgress: snapshot }),
     attachFarmingProgressTaskId: (maaTaskId) =>
       set((state) => ({
