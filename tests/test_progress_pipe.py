@@ -12,7 +12,7 @@ from unittest.mock import patch
 class ProgressTest(unittest.TestCase):
     def test_stream_does_not_run_a_task_after_stop(self):
         source = Path(__file__).resolve().parents[1] / 'agent-patches/agent/custom/auto_battle_repeat_action.py'
-        tree = ast.parse(source.read_text())
+        tree = ast.parse(source.read_text(encoding="utf-8"))
         tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_emit_farming_progress']
         env = dict(os=os, json=json, Context=object)
         exec(compile(tree, str(source), 'exec'), env)
