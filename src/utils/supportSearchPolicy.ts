@@ -208,30 +208,78 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 export const BOND_ROTATION_LEVELS_OPT_KEY = '换人指定等级';
 export const BOND_ROTATION_CANDIDATES_OPT_KEY = '换人候选名单';
+export const BOND_TEN_PLUS_ACTION_OPT_KEY = '羁绊10级及以上策略';
+export const BOND_TEN_PLUS_LEVELS_OPT_KEY = '羁绊10级及以上指定等级';
+export const BOND_NINE_ACTION_OPT_KEY = '羁绊9级策略';
+export const BOND_NINE_SLOTS_OPT_KEY = '羁绊9级号位';
 
-function parseBondLevelsFromTask(task?: SelectedTask): number[] {
-  const vals = task?.optionValues ?? {};
+export type UnifiedBondTenPlusAction = 'none' | 'flame' | 'rotate' | 'stop';
+export type UnifiedBondNineAction = 'off' | 'rotate' | 'stop';
+
+export interface SchemeBondRotationLike {
+  enabled: boolean;
+  replaceMax: boolean;
+  replaceLevels: number[];
+  slots: number[];
+  servantIds: number[];
+}
+
+export interface UnifiedBondPolicyState {
+  tenPlusAction: UnifiedBondTenPlusAction;
+  /** 可选指定等级筛选（10–15）；空数组表示 10–15 全匹配。只限制额外动作，不限制 10–15 留图 */
+  tenPlusLevels: number[];
+  /** 10+ 策略的号位（喂梦火/停止用 1–6，换人用 4–6） */
+  tenPlusSlots: number[];
+  nineAction: UnifiedBondNineAction;
+  /** 9 级策略的号位（换人用 4–6，停止用 1–6） */
+  nineSlots: number[];
+  /** 换人候选来源（沿用方案 / 本任务设置），仅在需要换人时生效 */
+  rotationSource: 'inherit' | 'custom';
+  /** 任务自定义有序候选从者 ID 列表 */
+  customCandidateIds: number[];
+  /** 实际生效的候选列表（沿用方案时来自方案，本任务设置时来自 customCandidateIds） */
+  effectiveCandidateIds: number[];
+  /** 旧配置同时打开了互斥开关，须用户明确选择，绝不自动启用梦火消耗 */
+  hasLegacyConflict: boolean;
+  legacyConflictReasons: string[];
+}
+
+function parseSlotNumsFromCheckbox(
+  values: Record<string, OptionValue>,
+  key: string,
+  fallback: number[],
+): number[] {
+  const val = values[key];
+  if (val?.type !== 'checkbox') return [...fallback];
+  return Array.from(
+    new Set(
+      val.caseNames
+        .map((s) => Number(s.replace(/^slot/, '')))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 6),
+    ),
+  ).sort((a, b) => a - b);
+}
+
+function parseIntListFromInput(
+  values: Record<string, OptionValue>,
+  key: string,
+  field: string,
+  lo: number,
+  hi: number,
+): number[] {
+  const val = values[key];
+  if (val?.type !== 'input') return [];
+  const raw = String(val.values[field] ?? '');
   const out = new Set<number>();
-  const trigVal = vals['换人触发条件'];
-  if (trigVal?.type === 'checkbox' && trigVal.caseNames.includes('nine')) {
-    out.add(9);
-  }
-  const lvlVal = vals[BOND_ROTATION_LEVELS_OPT_KEY];
-  if (lvlVal?.type === 'input') {
-    const raw = String(lvlVal.values.bond_rotation_levels ?? '');
-    for (const tok of raw.split(/[\s,、;|]+/)) {
-      const n = Number(tok.trim());
-      if (Number.isInteger(n) && n >= 9 && n <= 15) {
-        out.add(n);
-      }
-    }
+  for (const tok of raw.split(/[\s,、;|]+/)) {
+    const n = Number(tok.trim());
+    if (Number.isInteger(n) && n >= lo && n <= hi) out.add(n);
   }
   return Array.from(out).sort((a, b) => a - b);
 }
 
-function parseOrderedCandidateIdsFromTask(task?: SelectedTask): number[] {
-  const vals = task?.optionValues ?? {};
-  const listVal = vals[BOND_ROTATION_CANDIDATES_OPT_KEY];
+export function parseOrderedCandidateIdsFromValues(values: Record<string, OptionValue>): number[] {
+  const listVal = values[BOND_ROTATION_CANDIDATES_OPT_KEY];
   if (listVal?.type === 'input') {
     const raw = String(listVal.values.servant_ids ?? '');
     const out: number[] = [];
@@ -248,7 +296,7 @@ function parseOrderedCandidateIdsFromTask(task?: SelectedTask): number[] {
   const fallback: number[] = [];
   const seen = new Set<number>();
   for (const key of ['换人候选1', '换人候选2', '换人候选3']) {
-    const v = vals[key];
+    const v = values[key];
     if (v?.type === 'select' && v.caseName && v.caseName !== 'none') {
       const firstToken = v.caseName.split('|')[0]?.trim() ?? '';
       const n = Number(firstToken);
@@ -258,7 +306,7 @@ function parseOrderedCandidateIdsFromTask(task?: SelectedTask): number[] {
       }
     }
   }
-  const extraVal = vals['换人追加名单'];
+  const extraVal = values['换人追加名单'];
   if (extraVal?.type === 'input') {
     const raw = String(extraVal.values.bond_rotation_extra ?? extraVal.values.extra ?? '');
     for (const tok of raw.split(/[\s,、;|]+/)) {
@@ -273,10 +321,190 @@ function parseOrderedCandidateIdsFromTask(task?: SelectedTask): number[] {
 }
 
 /**
+ * 将新旧任务选项解析为唯一无冲突的统一羁绊策略（普通周回与柱子战共用）。
+ * - 若旧配置存在互斥冲突（如同时开了喂梦火与满绊停止/10+换人），标记 hasLegacyConflict=true
+ *   并强制 tenPlusAction='none'（绝不自动启用道具消耗），请用户显式点选后立即消除冲突。
+ */
+export function resolveUnifiedBondPolicy(
+  values: Record<string, OptionValue> | undefined,
+  schemeRot?: SchemeBondRotationLike | null,
+): UnifiedBondPolicyState {
+  const vals = values ?? {};
+  const explicitTen = vals[BOND_TEN_PLUS_ACTION_OPT_KEY];
+  const explicitNine = vals[BOND_NINE_ACTION_OPT_KEY];
+
+  const bondFlameOn = vals['满羁绊自动喂梦火']?.type === 'switch' && vals['满羁绊自动喂梦火'].value === true;
+  const bondFlameSlots = parseSlotNumsFromCheckbox(vals, '喂梦火号位', []);
+  const bondMaxStopOn =
+    vals['原生自动战斗羁绊满停止']?.type === 'switch' && vals['原生自动战斗羁绊满停止'].value === true;
+  const bondMaxStopSlots = parseSlotNumsFromCheckbox(vals, '原生自动战斗羁绊检查号位', [1, 2, 3, 4, 5, 6]);
+  const bondNineStopOn =
+    vals['原生自动战斗羁绊9停止']?.type === 'switch' && vals['原生自动战斗羁绊9停止'].value === true;
+  const bondNineStopSlots = parseSlotNumsFromCheckbox(vals, '原生自动战斗羁绊9检查号位', [1, 2, 3, 4, 5, 6]);
+
+  const rawRotMode = vals['满羁绊自动换人'];
+  const rotMode: 'inherit' | 'custom' | 'off' =
+    rawRotMode?.type === 'select' &&
+    (rawRotMode.caseName === 'inherit' || rawRotMode.caseName === 'custom' || rawRotMode.caseName === 'off')
+      ? rawRotMode.caseName
+      : 'inherit';
+
+  const rotTriggers = vals['换人触发条件']?.type === 'checkbox' ? vals['换人触发条件'].caseNames : [];
+  const rotCustomLevels = new Set<number>(parseIntListFromInput(vals, BOND_ROTATION_LEVELS_OPT_KEY, 'bond_rotation_levels', 9, 15));
+  if (rotTriggers.includes('nine')) rotCustomLevels.add(9);
+  const rotCustomMax = rotTriggers.includes('max');
+  const rotCustomSlots = parseSlotNumsFromCheckbox(vals, '参与换人号位', [4, 5, 6]);
+  const customCandidateIds = parseOrderedCandidateIdsFromValues(vals);
+
+  const rotationSource: 'inherit' | 'custom' = rotMode === 'custom' ? 'custom' : 'inherit';
+  const effectiveCandidateIds =
+    rotationSource === 'custom' ? customCandidateIds : (schemeRot?.servantIds ?? []);
+
+  const rotHasTenPlus =
+    rotMode === 'custom'
+      ? (rotCustomMax || Array.from(rotCustomLevels).some((lv) => lv >= 10))
+      : rotMode === 'inherit' && Boolean(schemeRot?.enabled)
+        ? (Boolean(schemeRot?.replaceMax) || (schemeRot?.replaceLevels ?? []).some((lv) => lv >= 10))
+        : false;
+  const rotHasNine =
+    rotMode === 'custom'
+      ? rotCustomLevels.has(9)
+      : rotMode === 'inherit' && Boolean(schemeRot?.enabled)
+        ? (schemeRot?.replaceLevels ?? []).includes(9)
+        : false;
+
+  const hasExplicitTen =
+    explicitTen?.type === 'select' &&
+    (explicitTen.caseName === 'none' ||
+      explicitTen.caseName === 'flame' ||
+      explicitTen.caseName === 'rotate' ||
+      explicitTen.caseName === 'stop');
+  const hasExplicitNine =
+    explicitNine?.type === 'select' &&
+    (explicitNine.caseName === 'off' ||
+      explicitNine.caseName === 'rotate' ||
+      explicitNine.caseName === 'stop');
+
+  const legacyConflictReasons: string[] = [];
+  let tenPlusAction: UnifiedBondTenPlusAction = 'none';
+  if (hasExplicitTen) {
+    tenPlusAction = explicitTen.caseName as UnifiedBondTenPlusAction;
+  } else {
+    const activeTenModes: string[] = [];
+    if (bondFlameOn) activeTenModes.push('喂梦火');
+    if (rotHasTenPlus) activeTenModes.push('换人');
+    if (bondMaxStopOn) activeTenModes.push('停止');
+    if (activeTenModes.length > 1) {
+      legacyConflictReasons.push(
+        `旧配置在 10 级及以上同时开启了「${activeTenModes.join('」与「')}」。请下方明确选择唯一策略（绝不会自动启用梦火消耗）。`,
+      );
+      tenPlusAction = 'none';
+    } else if (bondFlameOn) {
+      tenPlusAction = 'flame';
+    } else if (bondMaxStopOn) {
+      tenPlusAction = 'stop';
+    } else if (rotHasTenPlus) {
+      tenPlusAction = 'rotate';
+    } else {
+      tenPlusAction = 'none';
+    }
+  }
+
+  let nineAction: UnifiedBondNineAction = 'off';
+  if (hasExplicitNine) {
+    nineAction = explicitNine.caseName as UnifiedBondNineAction;
+  } else if (bondNineStopOn && rotHasNine) {
+    const rotSlots = rotMode === 'custom' ? rotCustomSlots : (schemeRot?.slots ?? [4, 5, 6]);
+    const overlap = bondNineStopSlots.filter((s) => rotSlots.includes(s));
+    if (overlap.length > 0) {
+      legacyConflictReasons.push(
+        `旧配置在 ${overlap.join('、')} 号位同时开启了「9 级换人」与「9 级停止」，请下方重新选择 9 级策略。`,
+      );
+      nineAction = 'off';
+    } else {
+      nineAction = 'rotate';
+    }
+  } else if (rotHasNine) {
+    nineAction = 'rotate';
+  } else if (bondNineStopOn) {
+    nineAction = 'stop';
+  }
+
+  let tenPlusLevels = parseIntListFromInput(
+    vals,
+    BOND_TEN_PLUS_LEVELS_OPT_KEY,
+    'ten_plus_levels',
+    10,
+    15,
+  );
+  if (tenPlusLevels.length === 0 && tenPlusAction === 'rotate' && !hasExplicitTen) {
+    if (rotMode === 'custom' && !rotCustomMax) {
+      tenPlusLevels = Array.from(rotCustomLevels).filter((lv) => lv >= 10).sort((a, b) => a - b);
+    } else if (rotMode === 'inherit' && schemeRot?.enabled && !schemeRot.replaceMax) {
+      tenPlusLevels = schemeRot.replaceLevels.filter((lv) => lv >= 10).sort((a, b) => a - b);
+    }
+  }
+
+  let tenPlusSlots: number[] = [];
+  if (tenPlusAction === 'flame') {
+    tenPlusSlots = bondFlameSlots;
+  } else if (tenPlusAction === 'stop') {
+    tenPlusSlots = bondMaxStopSlots;
+  } else if (tenPlusAction === 'rotate') {
+    tenPlusSlots =
+      rotationSource === 'custom'
+        ? rotCustomSlots.filter((s) => s >= 4 && s <= 6)
+        : (schemeRot?.slots ?? [4, 5, 6]).filter((s) => s >= 4 && s <= 6);
+  }
+
+  const explicitNineSlots = parseSlotNumsFromCheckbox(vals, BOND_NINE_SLOTS_OPT_KEY, []);
+  let nineSlots: number[] = [];
+  if (nineAction === 'rotate') {
+    const base =
+      explicitNineSlots.length > 0
+        ? explicitNineSlots
+        : rotationSource === 'custom'
+          ? rotCustomSlots
+          : (schemeRot?.slots ?? [4, 5, 6]);
+    nineSlots = base.filter((s) => s >= 4 && s <= 6);
+  } else if (nineAction === 'stop') {
+    nineSlots = explicitNineSlots.length > 0 ? explicitNineSlots : bondNineStopSlots;
+  }
+
+  return {
+    tenPlusAction,
+    tenPlusLevels,
+    tenPlusSlots,
+    nineAction,
+    nineSlots,
+    rotationSource,
+    customCandidateIds,
+    effectiveCandidateIds,
+    hasLegacyConflict: legacyConflictReasons.length > 0,
+    legacyConflictReasons,
+  };
+}
+
+function collectMergedAttach(
+  layers: Record<string, unknown>[],
+  nodeName: string,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  for (const layer of layers) {
+    const node = layer[nodeName];
+    if (isPlainObject(node) && isPlainObject(node.attach)) {
+      Object.assign(merged, node.attach);
+    }
+  }
+  return merged;
+}
+
+/**
  * 对最终出站 pipeline_override JSON 追加个人模式硬保护：
  * - 物理禁用 圣晶石吃体力节点 与 苹果接续节点；
  * - 物理禁用 助战刷新超时兜底（fallback_after_refresh = false & 进本-助战兜底跳过编队.enabled = false）；
- * - 注入自定义羁绊换人的指定等级（9~15）与完整有序候选名单（支持超过 3 人）；
+ * - 深合并注入统一羁绊策略（9 级独立规则 + 10 级及以上互斥策略 + 完整有序候选名单），
+ *   严禁覆写丢失 `battle_count`、`finale_inventory_check`、`bond_flame_*` 等已有 attach 字段；
  * - 确保未命中条件时不会降级选首个/随机。
  */
 export function applyPersonalModePipelineGuards(
@@ -290,56 +518,116 @@ export function applyPersonalModePipelineGuards(
     return pipelineOverrideRaw;
   }
 
+  const existingLayers: Record<string, unknown>[] = [];
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (isPlainObject(item)) existingLayers.push(item);
+    }
+  } else if (isPlainObject(parsed)) {
+    existingLayers.push(parsed);
+  }
+
   const guardPatch: Record<string, Record<string, unknown>> = {
     '全局-吃体力选择石头': { enabled: false },
     '全局-苹果接续-执行': { enabled: false },
     '进本-助战兜底跳过编队': { enabled: false },
     'Chaldea助战action': {
       attach: {
+        ...collectMergedAttach(existingLayers, 'Chaldea助战action'),
         fallback_after_refresh: false,
       },
     },
     '助战action': {
       attach: {
+        ...collectMergedAttach(existingLayers, '助战action'),
         fallback_after_refresh: false,
       },
     },
   };
 
-  // 若任务使用「本任务设置」羁绊换人，注入精确的触发条件、指定等级（9~15）、后排号位与完整有序候选名单
-  const rotModeVal = task?.optionValues?.['满羁绊自动换人'];
-  if (rotModeVal?.type === 'select' && rotModeVal.caseName === 'custom' && task) {
-    const vals = task.optionValues ?? {};
-    const trigVal = vals['换人触发条件'];
-    const replaceMax = trigVal?.type === 'checkbox' && trigVal.caseNames.includes('max');
-    const levels = parseBondLevelsFromTask(task);
-    const slotVal = vals['参与换人号位'];
-    const selectedSlotNames =
-      slotVal?.type === 'checkbox' ? new Set(slotVal.caseNames) : new Set(['slot4', 'slot5', 'slot6']);
-    const sourceVal = vals['换人候选来源'];
-    const source = sourceVal?.type === 'select' && sourceVal.caseName === 'plan' ? 'plan' : 'manual';
-    const orderedIds = parseOrderedCandidateIdsFromTask(task);
+  // 普通重复刷取与柱子战（终章）共用同一份统一羁绊策略下发，深合并保留所有已有 attach 字段
+  if (task && (task.taskName === '芥雏子学姐连续代打' || task.taskName === '终章')) {
+    const policy = resolveUnifiedBondPolicy(task.optionValues);
+    const prevRepeatAttach = collectMergedAttach(existingLayers, '原生自动战斗_多次入口');
+    const prevStopAttach = collectMergedAttach(existingLayers, '原生自动战斗-羁绊停止配置');
 
-    const rotAttach: Record<string, unknown> = {
-      bond_rotation_mode: 'custom',
-      bond_rotation_source: source,
-      bond_rotation_max: replaceMax,
-      bond_rotation_nine: levels.includes(9),
-      bond_rotation_levels: levels,
-      bond_rotation_slot_1: selectedSlotNames.has('slot1'),
-      bond_rotation_slot_2: selectedSlotNames.has('slot2'),
-      bond_rotation_slot_3: selectedSlotNames.has('slot3'),
-      bond_rotation_slot_4: selectedSlotNames.has('slot4'),
-      bond_rotation_slot_5: selectedSlotNames.has('slot5'),
-      bond_rotation_slot_6: selectedSlotNames.has('slot6'),
+    const flameOn = policy.tenPlusAction === 'flame' && !policy.hasLegacyConflict;
+    const stopTenOn = policy.tenPlusAction === 'stop' && !policy.hasLegacyConflict;
+    const rotTenOn = policy.tenPlusAction === 'rotate' && !policy.hasLegacyConflict;
+    const rotNineOn = policy.nineAction === 'rotate' && !policy.hasLegacyConflict;
+    const stopNineOn = policy.nineAction === 'stop' && !policy.hasLegacyConflict;
+
+    const needsRotation = rotTenOn || rotNineOn;
+    const rotSlotSet = new Set<number>([
+      ...(rotTenOn ? policy.tenPlusSlots : []),
+      ...(rotNineOn ? policy.nineSlots : []),
+    ]);
+    const rotLevels = Array.from(
+      new Set<number>([
+        ...(rotNineOn ? [9] : []),
+        ...(rotTenOn ? policy.tenPlusLevels : []),
+      ]),
+    ).sort((a, b) => a - b);
+
+    const repeatAttach: Record<string, unknown> = {
+      ...prevRepeatAttach,
+      bond_ten_plus_action: policy.hasLegacyConflict ? 'none' : policy.tenPlusAction,
+      bond_ten_plus_levels: policy.tenPlusLevels,
+      bond_ten_plus_slots: policy.tenPlusSlots,
+      bond_nine_action: policy.hasLegacyConflict ? 'off' : policy.nineAction,
+      bond_nine_slots: policy.nineSlots,
+      bond_flame_enabled: flameOn,
+      bond_flame_slot_1: flameOn && policy.tenPlusSlots.includes(1),
+      bond_flame_slot_2: flameOn && policy.tenPlusSlots.includes(2),
+      bond_flame_slot_3: flameOn && policy.tenPlusSlots.includes(3),
+      bond_flame_slot_4: flameOn && policy.tenPlusSlots.includes(4),
+      bond_flame_slot_5: flameOn && policy.tenPlusSlots.includes(5),
+      bond_flame_slot_6: flameOn && policy.tenPlusSlots.includes(6),
     };
-    if (source === 'manual') {
-      rotAttach.bond_rotation_candidate_1 = orderedIds[0] ? String(orderedIds[0]) : '';
-      rotAttach.bond_rotation_candidate_2 = orderedIds[1] ? String(orderedIds[1]) : '';
-      rotAttach.bond_rotation_candidate_3 = orderedIds[2] ? String(orderedIds[2]) : '';
-      rotAttach.bond_rotation_extra = orderedIds.slice(3).map(String).join(',');
+
+    if (!needsRotation) {
+      repeatAttach.bond_rotation_mode = 'off';
+    } else if (policy.rotationSource === 'inherit') {
+      repeatAttach.bond_rotation_mode = 'inherit';
+    } else {
+      repeatAttach.bond_rotation_mode = 'custom';
+      repeatAttach.bond_rotation_source = 'manual';
+      repeatAttach.bond_rotation_max = rotTenOn && policy.tenPlusLevels.length === 0;
+      repeatAttach.bond_rotation_nine = rotNineOn;
+      repeatAttach.bond_rotation_levels = rotLevels;
+      repeatAttach.bond_rotation_slot_1 = rotSlotSet.has(1);
+      repeatAttach.bond_rotation_slot_2 = rotSlotSet.has(2);
+      repeatAttach.bond_rotation_slot_3 = rotSlotSet.has(3);
+      repeatAttach.bond_rotation_slot_4 = rotSlotSet.has(4);
+      repeatAttach.bond_rotation_slot_5 = rotSlotSet.has(5);
+      repeatAttach.bond_rotation_slot_6 = rotSlotSet.has(6);
+      repeatAttach.bond_rotation_candidate_1 = policy.customCandidateIds[0]
+        ? String(policy.customCandidateIds[0])
+        : '';
+      repeatAttach.bond_rotation_candidate_2 = policy.customCandidateIds[1]
+        ? String(policy.customCandidateIds[1])
+        : '';
+      repeatAttach.bond_rotation_candidate_3 = policy.customCandidateIds[2]
+        ? String(policy.customCandidateIds[2])
+        : '';
+      repeatAttach.bond_rotation_extra = policy.customCandidateIds.slice(3).map(String).join(',');
     }
-    guardPatch['原生自动战斗_多次入口'] = { attach: rotAttach };
+
+    guardPatch['原生自动战斗_多次入口'] = { attach: repeatAttach };
+
+    const stopAttach: Record<string, unknown> = {
+      ...prevStopAttach,
+      native_bond_stop_mode: stopTenOn ? 'slots' : 'off',
+      native_bond_stop_slot: 0,
+      native_bond_stop_slot_1: stopTenOn && policy.tenPlusSlots.includes(1),
+      native_bond_stop_slot_2: stopTenOn && policy.tenPlusSlots.includes(2),
+      native_bond_stop_slot_3: stopTenOn && policy.tenPlusSlots.includes(3),
+      native_bond_stop_slot_4: stopTenOn && policy.tenPlusSlots.includes(4),
+      native_bond_stop_slot_5: stopTenOn && policy.tenPlusSlots.includes(5),
+      native_bond_stop_slot_6: stopTenOn && policy.tenPlusSlots.includes(6),
+      native_bond_nine_enabled: stopNineOn,
+    };
+    guardPatch['原生自动战斗-羁绊停止配置'] = { attach: stopAttach };
   }
 
   if (Array.isArray(parsed)) {
@@ -459,6 +747,31 @@ export function validatePersonalModeTaskSafety(
         safe: false,
         reason: `任务「${task.taskName}」的 ${supportNodeName} 仍开启了超时兜底选人，个人模式已阻止启动。`,
       };
+    }
+  }
+
+  // 3.5 羁绊梦火/冲突安全校验：存在未解决旧冲突或梦火未授权号位时阻止启动
+  if (task.taskName === '芥雏子学姐连续代打' || task.taskName === '终章') {
+    const policy = resolveUnifiedBondPolicy(task.optionValues);
+    if (policy.hasLegacyConflict) {
+      return {
+        safe: false,
+        reason: policy.legacyConflictReasons[0] ?? '羁绊设置存在互斥冲突，请重新选择后再启动。',
+      };
+    }
+    const repeatAttach = isPlainObject(mergedNodes['原生自动战斗_多次入口']?.attach)
+      ? (mergedNodes['原生自动战斗_多次入口'].attach as Record<string, unknown>)
+      : {};
+    if (repeatAttach.bond_flame_enabled === true) {
+      const hasAnyFlameSlot = [1, 2, 3, 4, 5, 6].some(
+        (i) => repeatAttach[`bond_flame_slot_${i}`] === true,
+      );
+      if (!hasAnyFlameSlot) {
+        return {
+          safe: false,
+          reason: '已开启「10 级及以上喂梦火」，请至少勾选 1 个授权自有号位后再启动。',
+        };
+      }
     }
   }
 

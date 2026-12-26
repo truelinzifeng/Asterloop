@@ -1,15 +1,36 @@
-"""把 MXU 中只对本次周回有效的设置合并到战斗方案，不回写编辑器文件。"""
+"""把 MXU 中只对本次周回有效的羁绊设置合并到战斗方案，不回写编辑器文件。
+
+统一规则（普通周回与柱子战共用同一份生效设置）：
+- 9 级策略独立配置（off / rotate / stop），可与 10 级及以上策略并存；同一号位绝不同时生效 9 级换人与 9 级停止；
+- 10 级及以上策略互斥四选一：none（仅留图继续）/ flame（喂梦火）/ rotate（换人）/ stop（停止）；
+- 启用「喂梦火」绝不依赖开启换人或填写候选名单，也不会被同条件下的换人或停止拦截；
+- 指定等级筛选仅限制额外动作，不限制 10–15 级达成画面留图。
+"""
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 from pathlib import Path
 import re
 import unicodedata
 
-from battle.data.chaldea_roster import validate_rotation
+from battle.data.chaldea_roster import rotation_enabled, rotation_levels, validate_rotation
 from chaldea.servant_aliases import selectable_servants
+
+
+@dataclass(frozen=True)
+class UnifiedBondPolicy:
+    ten_plus_action: str               # none | flame | rotate | stop
+    ten_plus_levels: tuple[int, ...]   # () 表示 10-15 全匹配；非空仅限制额外动作
+    ten_plus_slots: tuple[int, ...]
+    nine_action: str                   # off | rotate | stop
+    nine_slots: tuple[int, ...]
+    flame_slots: tuple[int, ...]
+    stop_slots: tuple[int, ...]
+    stop_nine: bool
+    share: dict | None                 # 合并后的有效方案（含 maaBondRotation）
 
 
 @lru_cache(maxsize=1)
@@ -56,6 +77,31 @@ def _disabled(share):
     return {**share, "maaBondRotation": {"enabled": False}} if share else None
 
 
+def _parse_int_list(raw, *, lo: int, hi: int, label: str) -> tuple[int, ...]:
+    if raw is None or raw == "":
+        return ()
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    elif isinstance(raw, str):
+        items = [tok for tok in re.split(r"[\s,、;|]+", unicodedata.normalize("NFKC", raw)) if tok]
+    else:
+        raise ValueError(f"无法读取{label}。请重新检查羁绊设置后重试。")
+    out = set()
+    for item in items:
+        if isinstance(item, bool):
+            raise ValueError(f"无法读取{label}。请重新检查羁绊设置后重试。")
+        if isinstance(item, str) and item.isascii() and item.isdigit():
+            val = int(item)
+        elif type(item) is int:
+            val = item
+        else:
+            raise ValueError(f"{label}无效：「{item}」。")
+        if not lo <= val <= hi:
+            raise ValueError(f"{label}超出范围：{val}（仅支持 {lo} 至 {hi}）。")
+        out.add(val)
+    return tuple(sorted(out))
+
+
 def flame_slots(attach: dict) -> tuple[int, ...]:
     """高价值道具只接受当前任务明确打开并勾选的号位，不能用旧选项或默认全选。"""
     enabled = attach.get("bond_flame_enabled", False)
@@ -83,27 +129,7 @@ def _parse_custom_levels(attach: dict) -> list[int]:
     levels = set()
     if attach.get("bond_rotation_nine") is True:
         levels.add(9)
-    raw = attach.get("bond_rotation_levels")
-    if raw is None or raw == "":
-        return sorted(levels)
-    if isinstance(raw, list):
-        items = raw
-    elif isinstance(raw, str):
-        items = [tok for tok in re.split(r"[\s,、;|]+", unicodedata.normalize("NFKC", raw)) if tok]
-    else:
-        raise ValueError("无法读取换人指定羁绊等级。请重新勾选 9–15 级后重试。")
-    for item in items:
-        if isinstance(item, bool):
-            raise ValueError("无法读取换人指定羁绊等级。请重新勾选 9–15 级后重试。")
-        if isinstance(item, str) and item.isascii() and item.isdigit():
-            lv = int(item)
-        elif type(item) is int:
-            lv = item
-        else:
-            raise ValueError(f"换人指定羁绊等级无效：「{item}」。请填写 9 至 15 之间的整数。")
-        if not 9 <= lv <= 15:
-            raise ValueError(f"换人指定羁绊等级超出范围：{lv}。仅支持 9 至 15 级。")
-        levels.add(lv)
+    levels.update(_parse_int_list(attach.get("bond_rotation_levels"), lo=9, hi=15, label="换人指定羁绊等级"))
     return sorted(levels)
 
 
@@ -152,3 +178,181 @@ def resolve_rotation_plan(attach: dict, share: dict | None) -> dict | None:
     }
     validate_rotation(settings)
     return {**with_party(share), "maaBondRotation": settings}
+
+
+def resolve_unified_bond_policy(
+    attach: dict,
+    share: dict | None,
+    *,
+    stop_attach: dict | None = None,
+) -> UnifiedBondPolicy:
+    """将统一前端参数（或兼容旧配置）解析为唯一无冲突的生效羁绊策略。"""
+    stop_attach = stop_attach or {}
+    flames = flame_slots(attach)
+    resolved_share = resolve_rotation_plan(attach, share)
+    rot_settings = (resolved_share or {}).get("maaBondRotation") if resolved_share else None
+    rot_active = rotation_enabled(rot_settings)
+    rot_levels = rotation_levels(rot_settings) if rot_active else ()
+    rot_slots = tuple(sorted(set(rot_settings.get("slots", ())))) if rot_active else ()
+    rot_has_ten_plus = bool(rot_active and (rot_settings.get("replaceMax") or any(lv >= 10 for lv in rot_levels)))
+    rot_has_nine = bool(rot_active and 9 in rot_levels)
+
+    # 读取旧版停止配置作为兼容输入
+    stop_mode = stop_attach.get("native_bond_stop_mode", "off")
+    legacy_stop_slots: tuple[int, ...] = ()
+    if stop_mode == "all":
+        legacy_stop_slots = (1, 2, 3, 4, 5, 6)
+    elif stop_mode == "slot":
+        slot_val = stop_attach.get("native_bond_stop_slot", 0)
+        if type(slot_val) is int and 1 <= slot_val <= 6:
+            legacy_stop_slots = (slot_val,)
+    elif stop_mode == "slots":
+        legacy_stop_slots = tuple(
+            i for i in range(1, 7) if stop_attach.get(f"native_bond_stop_slot_{i}", False) is True
+        )
+    legacy_stop_nine = stop_attach.get("native_bond_nine_enabled", False) is True
+
+    # 1. 10 级及以上策略（互斥四选一：none | flame | rotate | stop）
+    explicit_ten_plus = attach.get("bond_ten_plus_action")
+    if isinstance(explicit_ten_plus, str) and explicit_ten_plus in ("none", "flame", "rotate", "stop"):
+        ten_plus_action = explicit_ten_plus
+    elif flames:
+        ten_plus_action = "flame"
+    elif legacy_stop_slots and not rot_has_ten_plus:
+        ten_plus_action = "stop"
+    elif rot_has_ten_plus:
+        ten_plus_action = "rotate"
+    else:
+        ten_plus_action = "none"
+
+    ten_plus_levels = _parse_int_list(
+        attach.get("bond_ten_plus_levels"),
+        lo=10,
+        hi=15,
+        label="10 级及以上指定等级筛选",
+    )
+    if not ten_plus_levels and ten_plus_action == "rotate" and rot_active:
+        explicit_lvs = tuple(lv for lv in rot_levels if lv >= 10)
+        if explicit_lvs and not rot_settings.get("replaceMax"):
+            ten_plus_levels = explicit_lvs
+
+    explicit_ten_slots = _parse_int_list(
+        attach.get("bond_ten_plus_slots"),
+        lo=1,
+        hi=6,
+        label="10 级及以上号位",
+    )
+
+    # 2. 9 级策略（独立配置：off | rotate | stop）
+    explicit_nine = attach.get("bond_nine_action")
+    if isinstance(explicit_nine, str) and explicit_nine in ("off", "rotate", "stop"):
+        nine_action = explicit_nine
+    elif rot_has_nine:
+        nine_action = "rotate"
+    elif legacy_stop_nine:
+        nine_action = "stop"
+    else:
+        nine_action = "off"
+
+    explicit_nine_slots = _parse_int_list(
+        attach.get("bond_nine_slots"),
+        lo=1,
+        hi=6,
+        label="9 级处理号位",
+    )
+    if nine_action == "rotate":
+        nine_slots = explicit_nine_slots or rot_slots or (4, 5, 6)
+        stop_nine = False
+    elif nine_action == "stop":
+        nine_slots = explicit_nine_slots or (1, 2, 3, 4, 5, 6)
+        stop_nine = True
+    else:
+        nine_slots = ()
+        stop_nine = False
+
+    # 3. 严格落实互斥：10+ 策略之间绝不互相拦截或串扰
+    if ten_plus_action == "flame":
+        effective_flames = flames or explicit_ten_slots
+        if not effective_flames:
+            raise ValueError("已选择 10 级及以上「喂梦火」，但未选择授权号位。请至少勾选一个自有号位。")
+        ten_plus_slots = effective_flames
+        stop_slots: tuple[int, ...] = ()
+        # 仅保留 9 级换人（若开启），绝不让 10+ 换人与喂梦火同时生效
+        if nine_action == "rotate" and rot_active:
+            pruned = {
+                **rot_settings,
+                "enabled": True,
+                "replaceMax": False,
+                "replaceNine": True,
+                "replaceLevels": [9],
+                "slots": list(nine_slots),
+            }
+            resolved_share = {**with_party(resolved_share), "maaBondRotation": pruned}
+        else:
+            resolved_share = _disabled(resolved_share)
+    elif ten_plus_action == "rotate":
+        effective_flames = ()
+        stop_slots = ()
+        ten_plus_slots = explicit_ten_slots or rot_slots or (4, 5, 6)
+        if not rot_active:
+            raise ValueError("已选择 10 级及以上「换人」，但尚未配置可用的候选从者。请先添加候选名单或改选其他策略。")
+        effective_levels = list(ten_plus_levels)
+        if nine_action == "rotate" and 9 not in effective_levels:
+            effective_levels = sorted({9, *effective_levels})
+        effective_replace_max = (not ten_plus_levels) or bool(rot_settings.get("replaceMax"))
+        combined_slots = sorted(set(ten_plus_slots).union(nine_slots if nine_action == "rotate" else ()))
+        updated = {
+            **rot_settings,
+            "enabled": True,
+            "replaceMax": effective_replace_max,
+            "replaceNine": 9 in effective_levels,
+            "replaceLevels": effective_levels,
+            "slots": combined_slots,
+        }
+        resolved_share = {**with_party(resolved_share), "maaBondRotation": updated}
+    elif ten_plus_action == "stop":
+        effective_flames = ()
+        ten_plus_slots = explicit_ten_slots or legacy_stop_slots or (1, 2, 3, 4, 5, 6)
+        stop_slots = ten_plus_slots
+        # 10+ 选择「停止」时，仅当同时开启 9 级换人时保留 9 级换人，10+ 绝不走换人
+        if nine_action == "rotate" and rot_active:
+            pruned = {
+                **rot_settings,
+                "enabled": True,
+                "replaceMax": False,
+                "replaceNine": True,
+                "replaceLevels": [9],
+                "slots": list(nine_slots),
+            }
+            resolved_share = {**with_party(resolved_share), "maaBondRotation": pruned}
+        else:
+            resolved_share = _disabled(resolved_share)
+    else:
+        # ten_plus_action == "none"：10–15 级只留图并继续，不喂梦火、不因 10+ 换人或停止
+        effective_flames = ()
+        ten_plus_slots = ()
+        stop_slots = ()
+        if nine_action == "rotate" and rot_active:
+            pruned = {
+                **rot_settings,
+                "enabled": True,
+                "replaceMax": False,
+                "replaceNine": True,
+                "replaceLevels": [9],
+                "slots": list(nine_slots),
+            }
+            resolved_share = {**with_party(resolved_share), "maaBondRotation": pruned}
+        else:
+            resolved_share = _disabled(resolved_share)
+
+    return UnifiedBondPolicy(
+        ten_plus_action=ten_plus_action,
+        ten_plus_levels=ten_plus_levels,
+        ten_plus_slots=ten_plus_slots,
+        nine_action=nine_action,
+        nine_slots=nine_slots,
+        flame_slots=effective_flames,
+        stop_slots=stop_slots,
+        stop_nine=stop_nine,
+        share=resolved_share,
+    )

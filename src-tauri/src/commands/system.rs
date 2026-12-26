@@ -295,6 +295,61 @@ pub async fn open_file(file_path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 打开羁绊达成截图实际保存目录（`<app_data_dir>/debug/screencap/`）。
+/// 首次尚无目录时自动创建；打开失败返回清晰错误信息，不吞异常。
+#[tauri::command]
+pub async fn open_screencap_dir() -> Result<String, String> {
+    let base_dir = super::utils::get_app_data_dir()?;
+    let screencap_dir = base_dir.join("debug").join("screencap");
+    std::fs::create_dir_all(&screencap_dir)
+        .map_err(|e| format!("创建截图目录失败（{}）：{}", screencap_dir.display(), e))?;
+    let resolved = screencap_dir
+        .canonicalize()
+        .unwrap_or_else(|_| screencap_dir.clone());
+    // Windows canonicalize 可能带 \\?\ 前缀，explorer.exe 不接受该前缀，需去除
+    let open_target = {
+        let raw = resolved.to_string_lossy().to_string();
+        #[cfg(windows)]
+        {
+            raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+        }
+        #[cfg(not(windows))]
+        {
+            raw
+        }
+    };
+    info!("open_screencap_dir: {}", open_target);
+
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        Command::new("explorer.exe")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("打开 Windows 资源管理器失败（{}）：{}", open_target, e))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        Command::new("open")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("打开访达目录失败（{}）：{}", open_target, e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        Command::new("xdg-open")
+            .arg(&open_target)
+            .spawn()
+            .map_err(|e| format!("打开截图目录失败（{}）：{}", open_target, e))?;
+    }
+
+    Ok(open_target)
+}
+
 /// 运行程序并等待其退出
 #[tauri::command]
 pub async fn run_and_wait(file_path: String) -> Result<i32, String> {

@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Portable package version label (e.g. v1.2.0-rc.1)"
+        description: "Portable package version label (e.g. v1.3.0-rc.1)"
         required: false
-        default: "v1.2.0-rc.1"
+        default: "v1.3.0-rc.1"
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
             $tag = "${{ github.event.inputs.release_version }}"
           } else {
-            $tag = "v1.2.0-rc.1"
+            $tag = "v1.3.0-rc.1"
           }
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Resolved Asterloop release label: $tag"
@@ -71,6 +71,7 @@ jobs:
         run: |
           npx tsc --noEmit
           npx tsx --test tests/round5FinaleNavGameData.test.ts
+          npx tsx --test tests/v130BondCounterUpdater.test.ts
 
       - name: Build Asterloop Windows x64 Release executable
         run: pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc
@@ -258,44 +259,102 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/windows_smoke_check.ps1 -AppDir $appDir -ReportPath "staging/release/windows-smoke-report.json"
           Get-Content "staging/release/windows-smoke-report.json"
 
-          # Isolated Windows portable update test (old mock dir -> real signed v1.2.0-rc.1 ZIP -> verify exe updated + user config preserved + flat dir)
-          $isoApp = Join-Path (Resolve-Path "staging").Path "iso-updater-app"
-          $isoWork = Join-Path (Resolve-Path "staging").Path "iso-updater-work"
-          New-Item -ItemType Directory -Force -Path (Join-Path $isoApp "config\Battle"), (Join-Path $isoApp "config\BattleEditor\drafts"), (Join-Path $isoApp "debug\screencap"), (Join-Path $isoApp "agent\custom"), $isoWork | Out-Null
-          Set-Content -Path (Join-Path $isoApp "Asterloop.exe") -Value "OLD_EXE_STUB" -Encoding ascii
-          Set-Content -Path (Join-Path $isoApp "agent\custom\mxu_bond_rotation.py") -Value "# old" -Encoding utf8
-          Set-Content -Path (Join-Path $isoApp "config\mxu-MaaFgo.json") -Value '{"keep":"user-config"}' -Encoding utf8
-          Set-Content -Path (Join-Path $isoApp "config\Battle\keep-team.json") -Value '{"team":{"name":"kept"}}' -Encoding utf8
-          Set-Content -Path (Join-Path $isoApp "config\BattleEditor\drafts\d1.json") -Value '{"draft":1}' -Encoding utf8
-          Set-Content -Path (Join-Path $isoApp "debug\screencap\hit.png") -Value "PNG" -Encoding ascii
-          Set-Content -Path (Join-Path $isoApp ".stignore") -Value "/cache" -Encoding ascii
-
+          # Test ACTUAL exit-updater script (src-tauri/scripts/apply_asterloop_update.ps1) — ZERO duplicated mock logic!
+          $realExitScript = (Resolve-Path "src-tauri/scripts/apply_asterloop_update.ps1").Path
           $manifestObj = Get-Content "staging/release/asterloop-release-manifest.json" -Raw | ConvertFrom-Json
-          $psScript = Join-Path $isoWork "test_apply.ps1"
-          $extractDir = Join-Path $isoWork "extract-iso"
-          $rollbackDir = Join-Path $isoWork "rollback-iso"
-          New-Item -ItemType Directory -Force -Path $extractDir, $rollbackDir | Out-Null
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $topItems = @(Get-ChildItem -Path $extractDir -Force)
-          $payloadRoot = if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer) { $topItems[0].FullName } else { $extractDir }
-          $preserved = @('config','debug','logs','cache','history','.stfolder','.stignore','.stversions','.ds_store')
-          foreach ($item in Get-ChildItem -Path $isoApp -Force) {
-            if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
-            Move-Item -Path $item.FullName -Destination (Join-Path $rollbackDir $item.Name) -Force
+
+          function New-MockOldApp([string]$dir) {
+            if (Test-Path $dir) { Remove-Item -Path $dir -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path (Join-Path $dir "config\Battle"), (Join-Path $dir "config\BattleEditor\drafts"), (Join-Path $dir "debug\screencap"), (Join-Path $dir "agent\custom") | Out-Null
+            Set-Content -Path (Join-Path $dir "Asterloop.exe") -Value "OLD_EXE_STUB" -Encoding ascii
+            Set-Content -Path (Join-Path $dir "agent\custom\mxu_bond_rotation.py") -Value "# old" -Encoding utf8
+            Set-Content -Path (Join-Path $dir "config\mxu-MaaFgo.json") -Value '{"keep":"user-config"}' -Encoding utf8
+            Set-Content -Path (Join-Path $dir "config\Battle\keep-team.json") -Value '{"team":{"name":"kept"}}' -Encoding utf8
+            Set-Content -Path (Join-Path $dir "config\BattleEditor\drafts\d1.json") -Value '{"draft":1}' -Encoding utf8
+            Set-Content -Path (Join-Path $dir "debug\screencap\hit.png") -Value "PNG" -Encoding ascii
+            Set-Content -Path (Join-Path $dir ".stignore") -Value "/cache" -Encoding ascii
           }
-          foreach ($item in Get-ChildItem -Path $payloadRoot -Force) {
-            if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
-            Move-Item -Path $item.FullName -Destination (Join-Path $isoApp $item.Name) -Force
-          }
-          $updatedExeSha = (Get-FileHash (Join-Path $isoApp "Asterloop.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($updatedExeSha -ne $manifestObj.exeSha256) { throw "Isolated updater exe SHA mismatch" }
-          if (Test-Path (Join-Path $isoApp "Asterloop")) { throw "Nested Asterloop dir found after update!" }
-          if ((Get-Content (Join-Path $isoApp "config\mxu-MaaFgo.json") -Raw).Trim() -ne '{"keep":"user-config"}') { throw "User config lost!" }
-          if (-not (Test-Path (Join-Path $isoApp "config\Battle\keep-team.json"))) { throw "User battle scheme lost!" }
-          if (-not (Test-Path (Join-Path $isoApp "config\BattleEditor\drafts\d1.json"))) { throw "User draft lost!" }
-          if (-not (Test-Path (Join-Path $isoApp "debug\screencap\hit.png"))) { throw "User screenshot lost!" }
-          if (-not (Test-Path (Join-Path $isoApp ".stignore"))) { throw "Syncthing .stignore lost!" }
-          Write-Host "[UpdaterSmoke] Isolated Windows portable update verified: version=$($manifestObj.version), flat exe SHA matched, user config/schemes/drafts/screenshots/.stignore 100% preserved!"
+
+          # Scenario A: Simulate RELAUNCH FAILURE after commit -> new exe + user config MUST remain intact (never deleted!)
+          $isoAppA = Join-Path (Resolve-Path "staging").Path "iso-updater-relaunch-fail"
+          $isoWorkA = Join-Path (Resolve-Path "staging").Path "iso-work-relaunch-fail"
+          New-MockOldApp $isoAppA
+          New-Item -ItemType Directory -Force -Path $isoWorkA | Out-Null
+          $stagedA = Join-Path $isoWorkA "staged.json"
+          $resultA = Join-Path $isoWorkA "last_apply.json"
+          Set-Content -Path $stagedA -Value '{"staged":true}' -Encoding utf8
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $realExitScript `
+            -ParentPid 999999 `
+            -AppDir $isoAppA `
+            -ZipPath $zipPath `
+            -ExpectedExeSha $manifestObj.exeSha256 `
+            -TargetVersion $manifestObj.version `
+            -WorkRoot $isoWorkA `
+            -StagedFile $stagedA `
+            -ResultFile $resultA `
+            -Relaunch 1 `
+            -WaitIterations 2 `
+            -RelaunchExe "C:\nonexistent-asterloop-dir\missing_relaunch.exe"
+          $resA = Get-Content $resultA -Raw | ConvertFrom-Json
+          if ($resA.status -ne "applied_relaunch_failed") { throw "Scenario A expected applied_relaunch_failed, got $($resA.status): $($resA.message)" }
+          $updatedExeSha = (Get-FileHash (Join-Path $isoAppA "Asterloop.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($updatedExeSha -ne $manifestObj.exeSha256) { throw "Scenario A: new Asterloop.exe missing or SHA mismatch after relaunch failure!" }
+          if (Test-Path (Join-Path $isoAppA "Asterloop")) { throw "Scenario A: nested Asterloop dir found!" }
+          if ((Get-Content (Join-Path $isoAppA "config\mxu-MaaFgo.json") -Raw).Trim() -ne '{"keep":"user-config"}') { throw "Scenario A: user config lost!" }
+          if (-not (Test-Path (Join-Path $isoAppA "config\Battle\keep-team.json"))) { throw "Scenario A: battle scheme lost!" }
+          if (-not (Test-Path (Join-Path $isoAppA "config\BattleEditor\drafts\d1.json"))) { throw "Scenario A: draft lost!" }
+          if (-not (Test-Path (Join-Path $isoAppA "debug\screencap\hit.png"))) { throw "Scenario A: screenshot lost!" }
+          if (-not (Test-Path (Join-Path $isoAppA ".stignore"))) { throw "Scenario A: .stignore lost!" }
+          Write-Host "[UpdaterSmoke-A] Real exit script relaunch-failure verified: status=$($resA.status), new exe intact, all user files preserved!"
+
+          # Scenario B: Simulate SHA mismatch during replacement -> MUST rollback and restore OLD Asterloop.exe + config!
+          $isoAppB = Join-Path (Resolve-Path "staging").Path "iso-updater-sha-rollback"
+          $isoWorkB = Join-Path (Resolve-Path "staging").Path "iso-work-sha-rollback"
+          New-MockOldApp $isoAppB
+          New-Item -ItemType Directory -Force -Path $isoWorkB | Out-Null
+          $stagedB = Join-Path $isoWorkB "staged.json"
+          $resultB = Join-Path $isoWorkB "last_apply.json"
+          Set-Content -Path $stagedB -Value '{"staged":true}' -Encoding utf8
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $realExitScript `
+            -ParentPid 999999 `
+            -AppDir $isoAppB `
+            -ZipPath $zipPath `
+            -ExpectedExeSha ("0" * 64) `
+            -TargetVersion $manifestObj.version `
+            -WorkRoot $isoWorkB `
+            -StagedFile $stagedB `
+            -ResultFile $resultB `
+            -Relaunch 0 `
+            -WaitIterations 2
+          $resB = Get-Content $resultB -Raw | ConvertFrom-Json
+          if ($resB.status -ne "rolled_back") { throw "Scenario B expected rolled_back, got $($resB.status): $($resB.message)" }
+          if ((Get-Content (Join-Path $isoAppB "Asterloop.exe") -Raw).Trim() -ne "OLD_EXE_STUB") { throw "Scenario B: old Asterloop.exe not restored!" }
+          if ((Get-Content (Join-Path $isoAppB "config\mxu-MaaFgo.json") -Raw).Trim() -ne '{"keep":"user-config"}') { throw "Scenario B: user config lost!" }
+          Write-Host "[UpdaterSmoke-B] Real exit script rollback verified: status=$($resB.status), old exe restored, user config preserved!"
+
+          # Scenario C: Simulate old process still running after wait timeout -> MUST abort cleanly without replacing!
+          $isoAppC = Join-Path (Resolve-Path "staging").Path "iso-updater-pid-timeout"
+          $isoWorkC = Join-Path (Resolve-Path "staging").Path "iso-work-pid-timeout"
+          New-MockOldApp $isoAppC
+          New-Item -ItemType Directory -Force -Path $isoWorkC | Out-Null
+          $stagedC = Join-Path $isoWorkC "staged.json"
+          $resultC = Join-Path $isoWorkC "last_apply.json"
+          Set-Content -Path $stagedC -Value '{"staged":true}' -Encoding utf8
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $realExitScript `
+            -ParentPid $PID `
+            -AppDir $isoAppC `
+            -ZipPath $zipPath `
+            -ExpectedExeSha $manifestObj.exeSha256 `
+            -TargetVersion $manifestObj.version `
+            -WorkRoot $isoWorkC `
+            -StagedFile $stagedC `
+            -ResultFile $resultC `
+            -Relaunch 0 `
+            -WaitIterations 2
+          $resC = Get-Content $resultC -Raw | ConvertFrom-Json
+          if ($resC.status -ne "aborted") { throw "Scenario C expected aborted, got $($resC.status): $($resC.message)" }
+          if ((Get-Content (Join-Path $isoAppC "Asterloop.exe") -Raw).Trim() -ne "OLD_EXE_STUB") { throw "Scenario C: old exe was unexpectedly modified!" }
+          Write-Host "[UpdaterSmoke-C] Real exit script wait-timeout abort verified: status=$($resC.status), old exe untouched!"
 
       - name: Upload Windows portable release & smoke artifacts
         uses: actions/upload-artifact@v4

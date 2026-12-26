@@ -150,11 +150,11 @@ export function BondTriggerPopover({
           role="note"
         >
           <p>
-            <strong>指定等级与满绊的区别：</strong>升至 10/11 级命中「10 级」，单选「满绊」不命中；已处于目标等级且本场无新升级时不重复触发。
+            <strong>9 级与 10–15 级规则：</strong>刚升到 9 级（9 级换人）不保存纪念截图；刚升到 10–15 级无论是否选额外动作、无论是否末场，一律先保存 1 张达成截图到{' '}
+            <code>debug/screencap/</code>。
           </p>
           <p className="mt-1">
-            <strong>结算留图与换人：</strong>任一监控号位命中后，离开羁绊结算界面前自动保存 1 张截图到{' '}
-            <code>debug/screencap/</code>（末场同样留图）；仅存在下一场时按候选顺序替补。
+            <strong>互斥策略与筛选：</strong>10 级及以上在「仅留图 / 喂梦火 / 换人 / 停止」中互斥单选；指定等级筛选只限制额外动作，不影响 10–15 级留图。选择「停止」时截图后立即停在该画面。
           </p>
         </div>
       )}
@@ -345,7 +345,8 @@ export function BondCandidateAvatarGrid({
   onOpenPicker,
 }: BondCandidateAvatarGridProps) {
   const lastDragEndAtRef = useRef<number>(0);
-  const avatarPx = size === 'sm' ? 38 : 52;
+  // 46px * 5 + 6px * 4 = 254px，常用窗口宽度下 4 个头像与末尾「＋」稳排同一行
+  const avatarPx = size === 'sm' ? 36 : 46;
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -456,8 +457,8 @@ export function BondCandidateAvatarGrid({
             disabled={disabled}
             onClick={() => !disabled && onOpenPicker?.()}
             style={{ width: avatarPx, height: avatarPx }}
-            title={servantIds.length > 0 ? '打开从者库增删或调整候选名单' : '添加羁绊换人候选从者'}
-            aria-label="添加或编辑羁绊换人候选"
+            title={servantIds.length > 0 ? '点击添加或编辑备选换上场从者' : '添加备选换上场从者'}
+            aria-label="添加备选换上场从者"
             className="mg-bond-add-tile"
           >
             <Plus className="w-5 h-5" />

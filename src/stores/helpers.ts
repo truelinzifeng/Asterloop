@@ -48,6 +48,16 @@ export type OptionValueSanitizeLogger = (message: string) => void;
 const LOCAL_EXTENSION_INPUT_FIELDS: Record<string, readonly string[]> = {
   换人指定等级: ['bond_rotation_levels'],
   换人候选名单: ['servant_ids'],
+  羁绊10级及以上指定等级: ['ten_plus_levels'],
+};
+
+const LOCAL_EXTENSION_SELECT_CASES: Record<string, readonly string[]> = {
+  羁绊10级及以上策略: ['none', 'flame', 'rotate', 'stop'],
+  羁绊9级策略: ['off', 'rotate', 'stop'],
+};
+
+const LOCAL_EXTENSION_CHECKBOX_CASES: Record<string, readonly string[]> = {
+  羁绊9级号位: ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6'],
 };
 
 export const sanitizeOptionValue = (
@@ -66,6 +76,22 @@ export const sanitizeOptionValue = (
       }
     }
     return { type: 'input', values };
+  }
+
+  const localExtSelectCases = LOCAL_EXTENSION_SELECT_CASES[optionKey];
+  if (localExtSelectCases && !allOptions[optionKey]) {
+    if (value.type !== 'select') return null;
+    return localExtSelectCases.includes(value.caseName) ? value : null;
+  }
+
+  const localExtCheckboxCases = LOCAL_EXTENSION_CHECKBOX_CASES[optionKey];
+  if (localExtCheckboxCases && !allOptions[optionKey]) {
+    if (value.type !== 'checkbox') return null;
+    const valid = new Set(localExtCheckboxCases);
+    return {
+      type: 'checkbox',
+      caseNames: value.caseNames.filter((name) => valid.has(name)),
+    };
   }
 
   const optionDef = allOptions[optionKey];

@@ -971,6 +971,10 @@ pub fn launch_deferred_update_on_exit() {
     }
 }
 
+/// Windows 退出更新器的真实 PowerShell 脚本（与 Windows CI 实测共用同一份脚本文件，杜绝复制模拟逻辑）。
+pub const WINDOWS_EXIT_UPDATER_SCRIPT: &str =
+    include_str!("../../scripts/apply_asterloop_update.ps1");
+
 #[cfg(windows)]
 fn spawn_windows_exit_updater(
     base: &Path,
@@ -980,120 +984,12 @@ fn spawn_windows_exit_updater(
     relaunch: bool,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    const DETACHED_PROCESS: u32 = 0x00000008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
 
     let script_path = base.join("apply_asterloop_update.ps1");
-    let script = r#"
-param(
-  [int]$ParentPid,
-  [string]$AppDir,
-  [string]$ZipPath,
-  [string]$ExpectedExeSha,
-  [string]$TargetVersion,
-  [string]$WorkRoot,
-  [string]$StagedFile,
-  [string]$ResultFile,
-  [int]$Relaunch
-)
-$ErrorActionPreference = 'Stop'
-$lockFile = Join-Path $WorkRoot '.apply.lock'
-$preserved = @('config','debug','logs','cache','history','.stfolder','.stignore','.stversions','.ds_store')
-
-function Write-Result([string]$status, [string]$msg) {
-  @{ status = $status; version = $TargetVersion; message = $msg; timestamp = (Get-Date).ToString('o') } |
-    ConvertTo-Json | Set-Content -Path $ResultFile -Encoding UTF8
-}
-
-# 1. 等待主进程彻底退出释放文件句柄
-for ($i = 0; $i -lt 60; $i++) {
-  if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 500
-}
-Start-Sleep -Milliseconds 400
-
-# 2. 互斥锁防止并发覆盖
-if (Test-Path $lockFile) {
-  $age = (Get-Date) - (Get-Item $lockFile).LastWriteTime
-  if ($age.TotalMinutes -lt 5) { exit 0 }
-}
-Set-Content -Path $lockFile -Value "$PID" -Encoding UTF8
-
-$ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-$extractDir = Join-Path $WorkRoot "extract-$ts"
-$rollbackDir = Join-Path $WorkRoot "rollback-$ts"
-$backedUp = @()
-$applied = @()
-
-try {
-  # 同版本跳过（兼容 Syncthing 并发同步）
-  $exePath = Join-Path $AppDir 'Asterloop.exe'
-  if (Test-Path $exePath) {
-    $curSha = (Get-FileHash -Algorithm SHA256 -Path $exePath).Hash.ToLowerInvariant()
-    if ($curSha -eq $ExpectedExeSha.ToLowerInvariant()) {
-      Remove-Item -Path $StagedFile -Force -ErrorAction SilentlyContinue
-      Write-Result 'skipped' "已是 $TargetVersion，无需重复替换"
-      exit 0
-    }
-  }
-
-  New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-  New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
-  Expand-Archive -Path $ZipPath -DestinationPath $extractDir -Force
-
-  $topItems = @(Get-ChildItem -Path $extractDir -Force)
-  $payloadRoot = if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer) { $topItems[0].FullName } else { $extractDir }
-  if (-not (Test-Path (Join-Path $payloadRoot 'Asterloop.exe'))) {
-    throw '解压后的更新包缺少 Asterloop.exe'
-  }
-
-  # 备份旧运行文件至同步区外（严格保留 config/debug/logs/cache/history/.st*）
-  foreach ($item in Get-ChildItem -Path $AppDir -Force) {
-    if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
-    Move-Item -Path $item.FullName -Destination (Join-Path $rollbackDir $item.Name) -Force
-    $backedUp += $item.Name
-  }
-
-  # 移入新版运行文件（整套资源 + agent-patches）
-  foreach ($item in Get-ChildItem -Path $payloadRoot -Force) {
-    if ($preserved -contains $item.Name.ToLowerInvariant()) { continue }
-    Move-Item -Path $item.FullName -Destination (Join-Path $AppDir $item.Name) -Force
-    $applied += $item.Name
-  }
-
-  $newSha = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $AppDir 'Asterloop.exe')).Hash.ToLowerInvariant()
-  if ($newSha -ne $ExpectedExeSha.ToLowerInvariant()) {
-    throw '替换后 Asterloop.exe 哈希校验不匹配'
-  }
-
-  Remove-Item -Path $StagedFile -Force -ErrorAction SilentlyContinue
-  Remove-Item -Path $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item -Path $rollbackDir -Recurse -Force -ErrorAction SilentlyContinue
-  Write-Result 'applied' "已成功更新至星回 $TargetVersion"
-
-  if ($Relaunch -eq 1) {
-    Start-Process -FilePath (Join-Path $AppDir 'Asterloop.exe') -WorkingDirectory $AppDir
-  }
-} catch {
-  $errMsg = $_.Exception.Message
-  foreach ($name in $applied) {
-    if ($preserved -contains $name.ToLowerInvariant()) { continue }
-    Remove-Item -Path (Join-Path $AppDir $name) -Recurse -Force -ErrorAction SilentlyContinue
-  }
-  foreach ($name in $backedUp) {
-    $src = Join-Path $rollbackDir $name
-    if (Test-Path $src) {
-      Move-Item -Path $src -Destination (Join-Path $AppDir $name) -Force -ErrorAction SilentlyContinue
-    }
-  }
-  Remove-Item -Path $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-  Write-Result 'rolled_back' "更新失败已自动回滚：$errMsg"
-} finally {
-  Remove-Item -Path $lockFile -Force -ErrorAction SilentlyContinue
-}
-"#;
-    fs::write(&script_path, script.as_bytes()).map_err(|e| format!("写出更新脚本失败: {e}"))?;
-
+    fs::write(&script_path, WINDOWS_EXIT_UPDATER_SCRIPT.as_bytes())
+        .map_err(|e| format!("写出更新脚本失败: {e}"))?;
     std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -1344,5 +1240,37 @@ mod tests {
         assert!(err.contains("Asterloop.exe"));
         assert_eq!(fs::read(app_dir.join("Asterloop.exe")).unwrap(), b"OLD-SAFE-EXE");
         assert_eq!(fs::read(app_dir.join("config/mxu-MaaFgo.json")).unwrap(), b"{\"keep\":true}");
+    }
+
+    #[test]
+    fn windows_exit_updater_script_enforces_commit_boundary_and_timeout_abort() {
+        let s = WINDOWS_EXIT_UPDATER_SCRIPT;
+        let commit_pos = s.find("$installCommitted = $true").expect("must set $installCommitted");
+        let catch_pos = s.find("} catch {\n  $errMsg").expect("must have main install catch block");
+        let relaunch_pos = s.find("Start-Process -FilePath $launchPath").expect("must relaunch post-commit");
+        let rollback_cleanup_pos = s
+            .find("Remove-Item -Path $rollbackDir -Recurse -Force -ErrorAction SilentlyContinue")
+            .expect("must clean rollbackDir");
+        assert!(commit_pos < catch_pos, "commit flag must be set inside try right after SHA check");
+        assert!(
+            catch_pos < relaunch_pos,
+            "Start-Process relaunch must occur AFTER install try/catch so relaunch errors never delete new files"
+        );
+        assert!(
+            s.contains("if (-not $installCommitted)"),
+            "catch rollback must be guarded by -not $installCommitted"
+        );
+        assert!(
+            s.contains("Write-Result 'aborted'"),
+            "must abort safely if old process is still running after wait timeout"
+        );
+        assert!(
+            s.contains("Write-Result 'applied_relaunch_failed'"),
+            "must report relaunch failure without deleting committed new files"
+        );
+        assert!(
+            rollback_cleanup_pos > commit_pos,
+            "rollback backup must never be deleted before install is committed or rollback verified"
+        );
     }
 }

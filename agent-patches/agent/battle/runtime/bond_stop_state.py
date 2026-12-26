@@ -8,7 +8,9 @@ from uuid import uuid4
 
 
 BOND_PAGE_MISS_LIMIT = 3
-BOND_GOAL_REASONS = frozenset({"bond_max", "bond_nine", "bond_level"})
+BOND_GOAL_REASONS = frozenset({"bond_max", "bond_nine", "bond_level", "bond_flame_capped"})
+VALID_TEN_PLUS_ACTIONS = frozenset({"none", "flame", "rotate", "stop"})
+VALID_NINE_ACTIONS = frozenset({"off", "rotate", "stop"})
 
 
 @dataclass
@@ -19,6 +21,12 @@ class BondRotation:
     pending: str = ""
     completed: int = 0
     mash_cost: int | None = None
+    # 统一规则字段（普通周回与柱子战共用同一份生效设置）
+    ten_plus_action: str = "none"              # none | flame | rotate | stop
+    ten_plus_levels: tuple[int, ...] = ()      # 空元组表示 10-15 全匹配；非空时仅限制额外动作，不限制 10-15 留图
+    ten_plus_slots: tuple[int, ...] = ()       # 10+ 策略适用的自有号位
+    nine_action: str = "off"                   # off | rotate | stop
+    nine_slots: tuple[int, ...] = ()           # 9 级策略适用的自有号位
     flame_slots: tuple[int, ...] = ()
     stop_slots: tuple[int, ...] = ()
     stop_nine: bool = False
@@ -30,12 +38,26 @@ class BondRotation:
     previous_ids: dict[int, int] = field(default_factory=dict)
     # 本次周回已核实为 15/15 或剧情上限。只有号位及自有身份都未变时才跳过。
     capped_ids: dict[int, int] = field(default_factory=dict)
+    # 本次周回开战前/往场已满绊且无需重复处理的旧队员（slot -> servant_id），防止队友刚升级时误触发。
+    known_max_ids: dict[int, int] = field(default_factory=dict)
 
     def flame_targets(self, ids: dict[int, int]) -> set[int]:
-        return {i for i in self.flame_slots if i not in self.capped_ids or self.capped_ids[i] != ids.get(i)}
+        if self.ten_plus_action != "flame":
+            return set()
+        return {
+            i for i in self.flame_slots
+            if i not in self.capped_ids or self.capped_ids[i] != ids.get(i)
+        }
+
+    def is_known_max(self, slot: int, sid: int | None) -> bool:
+        return bool(sid and self.known_max_ids.get(slot) == sid)
+
+    def record_known_max(self, slot: int, sid: int | None) -> None:
+        if sid:
+            self.known_max_ids[slot] = sid
 
     def clear_pending(self) -> None:
-        """仅在这一批处理完毕后调用，保留任务设置与已经用过的从者。"""
+        """仅在这一批处理完毕后调用，保留任务设置、已用候选与旧满绊记录。"""
         self.pending = ""
         self.max_seen = self.nine_seen = False
         self.matched_levels = ()
@@ -56,6 +78,7 @@ class BondStop:
     latest_screenshot_path: str = ""
     screenshot_error: str = ""
     evidence_attempted: bool = False
+    level: int = 0
 
     def display(self) -> str:
         text = self.message
@@ -76,8 +99,11 @@ class _Run:
     formation: tuple[dict, ...] = ()
     formation_ids: dict[int, int] = field(default_factory=dict)
     checked_images: tuple[str, ...] = ()
+    checked_upgrade_digests: tuple[str, ...] = ()
     stopped: BondStop | None = None
     max_snapshot: BondStop | None = None
+    snapshot_level: int = 0
+    battle_baseline_max_cols: tuple[int, ...] | None = None
     another_battle_planned: bool | None = None
     deferred: BondStop | None = None
     final_upgrade: BondStop | None = None
@@ -114,10 +140,38 @@ class BondStopStates:
             run = self._runs.get(root)
             return bool(run and run.token == token)
 
-    def start_rotation(self, root: int, plan: dict, *, flame_slots=()) -> BondRotation:
+    def start_rotation(
+        self,
+        root: int,
+        plan: dict,
+        *,
+        flame_slots=(),
+        ten_plus_action: str = "none",
+        ten_plus_levels=(),
+        ten_plus_slots=(),
+        nine_action: str = "off",
+        nine_slots=(),
+        stop_slots=(),
+        stop_nine: bool = False,
+    ) -> BondRotation:
         with self._lock:
+            self.ensure(root)
             run = self._runs[root]
-            run.rotation = BondRotation(plan, flame_slots=tuple(flame_slots))
+            if ten_plus_action not in VALID_TEN_PLUS_ACTIONS:
+                ten_plus_action = "none"
+            if nine_action not in VALID_NINE_ACTIONS:
+                nine_action = "off"
+            run.rotation = BondRotation(
+                plan,
+                ten_plus_action=ten_plus_action,
+                ten_plus_levels=tuple(sorted(set(ten_plus_levels))),
+                ten_plus_slots=tuple(sorted(set(ten_plus_slots))),
+                nine_action=nine_action,
+                nine_slots=tuple(sorted(set(nine_slots))),
+                flame_slots=tuple(sorted(set(flame_slots))),
+                stop_slots=tuple(sorted(set(stop_slots))),
+                stop_nine=bool(stop_nine),
+            )
             return run.rotation
 
     def rotation(self, root: int) -> BondRotation | None:
@@ -138,6 +192,8 @@ class BondStopStates:
                 # 下场选择助战或重建编队会更新当前快照。此处保留触发时已经确认的自有身份。
                 rotation.previous_ids = run.formation_ids.copy()
                 rotation.pending = reason
+            elif not rotation.previous_ids and run.formation_ids:
+                rotation.previous_ids = run.formation_ids.copy()
             if reason == "bond_max":
                 rotation.max_seen = True
                 if not slots or rotation.max_slots is None:
@@ -185,6 +241,8 @@ class BondStopStates:
                 raise ValueError("bond-stop already latched")
             run.battle = battle
             run.max_snapshot = None
+            run.snapshot_level = 0
+            run.battle_baseline_max_cols = None
             run.another_battle_planned = another_battle_planned
             run.deferred = None
             run.final_upgrade = None
@@ -194,6 +252,7 @@ class BondStopStates:
             run.restricted = False
             run.panel_checked = False
             run.checked_images = ()
+            run.checked_upgrade_digests = ()
             if not keep_formation:
                 run.formation = ()
                 run.formation_ids.clear()
@@ -202,6 +261,11 @@ class BondStopStates:
         with self._lock:
             run = self._runs.get(root)
             return tuple(dict(slot) for slot in run.formation) if run else ()
+
+    def formation_ids(self, root: int) -> dict[int, int]:
+        with self._lock:
+            run = self._runs.get(root)
+            return run.formation_ids.copy() if run else {}
 
     def flame_targets(self, root: int) -> set[int]:
         with self._lock:
@@ -218,18 +282,87 @@ class BondStopStates:
             run = self._runs.get(root)
             return run.max_snapshot if run else None
 
-    def claim_max_snapshot(self, root: int, token: str, slots=()) -> BondStop | None:
-        """同一场只写一次羁绊命中结算图。截图记录不参与停止、重进或编队判断。"""
-        return self.claim_hit_snapshot(root, token, "bond_max_snapshot", f"第{self.battle_number(root)}场有从者羁绊已满", slots=slots)
-
-    def claim_hit_snapshot(self, root: int, token: str, reason: str, message: str, *, slots=()) -> BondStop | None:
-        """同场多人命中或多次回调统一只留一张结算截图（复用原有 max_snapshot 去重槽位）。"""
+    def snapshot_level(self, root: int) -> int:
         with self._lock:
             run = self._runs.get(root)
-            if not run or run.token != token or run.stopped or run.max_snapshot:
+            return run.snapshot_level if run else 0
+
+    def claim_max_snapshot(self, root: int, token: str, slots=()) -> BondStop | None:
+        """兼容旧调用：按 10 级满绊留图去重。"""
+        return self.claim_achievement_snapshot(
+            root,
+            token,
+            level=10,
+            reason="bond_max_snapshot",
+            message=f"第{self.battle_number(root)}场有从者羁绊已满",
+            slots=slots,
+        )
+
+    def claim_hit_snapshot(
+        self,
+        root: int,
+        token: str,
+        reason: str,
+        message: str,
+        *,
+        slots=(),
+        level: int = 10,
+    ) -> BondStop | None:
+        """统一收口到 10–15 级留图去重（9 级绝不保存纪念截图）。"""
+        return self.claim_achievement_snapshot(
+            root,
+            token,
+            level=level,
+            reason=reason,
+            message=message,
+            slots=slots,
+        )
+
+    def claim_achievement_snapshot(
+        self,
+        root: int,
+        token: str,
+        *,
+        level: int,
+        reason: str,
+        message: str,
+        slots=(),
+        allow_when_stopped: bool = False,
+    ) -> BondStop | None:
+        """10–15 级达成画面留图去重：
+        - 9 级及以下绝不保存纪念截图；
+        - 同一场相同或更低等级不重复保存；
+        - 同场出现更高等级（如先 10 后 12）时保留高等级截图。
+        """
+        if type(level) is not int or level < 10:
+            return None
+        with self._lock:
+            run = self._runs.get(root)
+            if not run or run.token != token:
                 return None
-            run.max_snapshot = BondStop(reason, message, run.battle, tuple(slots))
-            return run.max_snapshot
+            if run.stopped and not allow_when_stopped:
+                return None
+            if run.max_snapshot is not None and run.snapshot_level >= level:
+                return None
+            snap = BondStop(reason, message, run.battle, tuple(slots), level=level)
+            run.max_snapshot = snap
+            run.snapshot_level = level
+            return snap
+
+    def record_baseline_max_cols(self, root: int, token: str, cols: tuple[int, ...]) -> tuple[int, ...]:
+        """记录本场羁绊结算页首帧即已可见的 MAX 列，供识别新出现的 MAX。"""
+        with self._lock:
+            if not self.valid(root, token):
+                return ()
+            run = self._runs[root]
+            if run.battle_baseline_max_cols is None:
+                run.battle_baseline_max_cols = tuple(sorted(set(cols)))
+            return run.battle_baseline_max_cols
+
+    def baseline_max_cols(self, root: int) -> tuple[int, ...] | None:
+        with self._lock:
+            run = self._runs.get(root)
+            return run.battle_baseline_max_cols if run else None
 
     def set_formation(self, root: int, slots) -> None:
         """栏位映射与喂梦火前的身份复核分开存放。绝不使用未确认的候选 ID。"""
@@ -272,6 +405,17 @@ class BondStopStates:
             if self.valid(root, token):
                 run = self._runs[root]
                 run.checked_images = tuple(dict.fromkeys((*run.checked_images, digest)))[-8:]
+
+    def upgrade_digest_seen(self, root: int, digest: str) -> bool:
+        with self._lock:
+            run = self._runs.get(root)
+            return bool(run and digest and digest in run.checked_upgrade_digests)
+
+    def mark_upgrade_digest(self, root: int, token: str, digest: str) -> None:
+        with self._lock:
+            if self.valid(root, token) and digest:
+                run = self._runs[root]
+                run.checked_upgrade_digests = tuple(dict.fromkeys((*run.checked_upgrade_digests, digest)))[-8:]
 
     def start_observation(self, root: int, token: str, now: float) -> float | None:
         """首次确认羁绊页时起计，同场回调共用开始时间。"""
@@ -350,7 +494,7 @@ class BondStopStates:
             return run.consecutive_page_misses, None
 
     def latch(self, root: int, token: str, *, reason: str, message: str,
-              image=None, latest_image=None, formation_slots=(), result_columns=()) -> BondStop | None:
+              image=None, latest_image=None, formation_slots=(), result_columns=(), level: int = 0) -> BondStop | None:
         with self._lock:
             if not self.valid(root, token):
                 return None
@@ -359,9 +503,16 @@ class BondStopStates:
                 if run.rotation is not None:
                     # 同场后到的停止条件或识别异常必须撤销此前登记的所有处理动作。
                     run.rotation.clear_pending()
-                run.stopped = BondStop(reason, message, run.battle, tuple(formation_slots),
-                                       tuple(result_columns), image.copy() if image is not None else None,
-                                       latest_image.copy() if latest_image is not None else None)
+                run.stopped = BondStop(
+                    reason,
+                    message,
+                    run.battle,
+                    tuple(formation_slots),
+                    tuple(result_columns),
+                    image.copy() if image is not None else None,
+                    latest_image.copy() if latest_image is not None else None,
+                    level=level,
+                )
             return run.stopped
 
     def get(self, root: int) -> BondStop | None:

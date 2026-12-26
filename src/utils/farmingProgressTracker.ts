@@ -1,17 +1,27 @@
 /**
- * 重复刷取真实场次进度跟踪器（不改写上游自动战斗循环上限）
+ * 重复刷取真实场次进度跟踪器（优先消费执行端权威累计胜场）
  *
  * 规则：
- * - 严格按上游 `原生自动战斗调度.json` 的真实胜利后置信号计次：
- *   - 绝不使用前置壳节点 `执行战斗结束_连续出击继续` / `执行战斗结束_不回主界面` 计次；
- *   - 绝不使用模拟专用事件或日志行数推算；
- *   - 连续出击场次：在未战败前提下命中 `连续出击_继续`（仅胜利界面存在）记 +1；
- *   - 单场/末场/羁绊换人退出：必须在同一场内先见到明确胜利信号（如 `作战成功_结束战斗` / `作战成功_结束战斗_继续` / `结算-羁绊升级继续` / `羁绊换人-退出连续出击`），
- *     且未战败，在结算返回终态节点（`结算-已返回副本详情` / `结算-活动报酬返回地图` / `可能已经结束战斗_不回主界面` / `结算-已返回幕间列表` / `结算-最终场连续出击关闭后复核` / `结算-羁绊满停止`）记 +1；
- * - 处理回调早于 `startTasks()` 返回 `task_id` 的情形：绑定 `activeTaskId` 前的回调暂存并按真实 `task_id` 回放过滤；
- * - 任务终态（`Tasker.Task.Succeeded` / `Failed` / `Stopped` / `Cancelled`）锁定 `ended=true`，拒绝一切迟到回调；
- * - 若任务成功结束或缺乏可去重节点标识而未观测到可信胜利信号，返回 `reliable=false`（界面展示 `— / N 场`）。
+ * 1. 优先消费 `auto_battle_repeat_action.py` 在每场确认胜利（含停在羁绊达成画面）后立即发出的
+ *    `focus.asterloop_farming_progress` 结构化进度事件（携带 `root_task_id`、`battle`、`completed`、`target`、`reason`）：
+ *    - 通过 `root_task_id === activeTaskId` 精确归属到本轮顶层任务，彻底解决 `Context::run_task`
+ *      子任务分配新 `task_id` 导致进度回调被误丢弃的问题；
+ *    - 按 `(runId, root_task_id, battle, completed)` 严格去重，单调递增且不超过目标场数；
+ *    - 战败、撤退、进本重试、仓满卖种火与返回、截图、喂梦火、换人均不额外计次或清零；
+ * 2. 兼容回退路径（未收到权威进度事件时的直接节点回放/旧测试）：
+ *    - 同时读取 `details.node_details?.name` 与 `details.name`；
+ *    - 仅当外层顶层 `activeTaskId` 收到 `Tasker.Task.*` 终态消息时才锁定 `ended = true`，
+ *      子任务结束绝不提前锁死外层轮次；
+ * 3. 绝不用定时器或任务结束时直接填满来模拟进度；切页保留、结束后保留最终值、新一轮开始才归零。
  */
+
+export interface AuthoritativeFarmingProgressPayload {
+  root_task_id?: number;
+  battle?: number;
+  completed?: number;
+  target?: number;
+  reason?: string;
+}
 
 export interface FarmingCallbackLike {
   name?: string;
@@ -22,6 +32,14 @@ export interface FarmingCallbackLike {
   status?: string;
   reason?: string;
   entry?: string;
+  node_details?: {
+    name?: string;
+    node_id?: number;
+  };
+  focus?: {
+    asterloop_farming_progress?: AuthoritativeFarmingProgressPayload;
+    [key: string]: unknown;
+  };
 }
 
 export interface BufferedFarmingEvent {
@@ -36,6 +54,8 @@ export interface FarmingProgressState {
   reliable: boolean;
   ended: boolean;
   activeTaskId: number | null;
+  /** 本轮是否已收到执行端权威累计胜场回调（收到后禁用节点名猜测回退，防止重复计次） */
+  authoritativeProgressSeen: boolean;
   countedKeys: string[];
   battleCycleSeq: number;
   defeatInCurrentBattle: boolean;
@@ -52,6 +72,7 @@ export const INITIAL_FARMING_PROGRESS: FarmingProgressState = {
   reliable: true,
   ended: false,
   activeTaskId: null,
+  authoritativeProgressSeen: false,
   countedKeys: [],
   battleCycleSeq: 0,
   defeatInCurrentBattle: false,
@@ -117,7 +138,10 @@ const BATTLE_FINAL_EXIT_NODES = new Set([
   '结算-羁绊满停止',
 ]);
 
-function isTaskTerminalMessage(message: string, details: FarmingCallbackLike): 'succeeded' | 'failed' | 'cancelled' | null {
+function isTaskTerminalMessage(
+  message: string,
+  details: FarmingCallbackLike,
+): 'succeeded' | 'failed' | 'cancelled' | null {
   if (details.entry === 'MaaTaskerPostStop') return null;
   if (message === 'Tasker.Task.Succeeded') return 'succeeded';
   if (message === 'Tasker.Task.Failed') return 'failed';
@@ -129,6 +153,25 @@ function isTaskTerminalMessage(message: string, details: FarmingCallbackLike): '
     return 'failed';
   }
   return null;
+}
+
+function extractAuthoritativeProgress(
+  details: FarmingCallbackLike,
+): AuthoritativeFarmingProgressPayload | null {
+  const payload = details?.focus?.asterloop_farming_progress;
+  if (!payload || typeof payload !== 'object') return null;
+  if (typeof payload.completed !== 'number' || !Number.isFinite(payload.completed)) return null;
+  return payload;
+}
+
+function resolveNodeName(details: FarmingCallbackLike): string {
+  if (typeof details.node_details?.name === 'string' && details.node_details.name) {
+    return details.node_details.name;
+  }
+  if (typeof details.name === 'string' && details.name) {
+    return details.name;
+  }
+  return '';
 }
 
 export function beginFarmingProgressRun(
@@ -143,6 +186,7 @@ export function beginFarmingProgressRun(
     reliable: true,
     ended: false,
     activeTaskId: null,
+    authoritativeProgressSeen: false,
     countedKeys: [],
     battleCycleSeq: 0,
     defeatInCurrentBattle: false,
@@ -168,24 +212,60 @@ function applySingleBoundEvent(
 ): FarmingProgressState {
   if (!state.runId || state.ended) return state;
 
-  // 若已绑定本轮 maaTaskId，忽略其他任务的回调
-  if (
-    state.activeTaskId !== null &&
-    details.task_id !== undefined &&
-    details.task_id !== state.activeTaskId
-  ) {
-    return state;
-  }
-
   // 若事件显式带 run_id，必须与当前轮次一致
   if (details.run_id && details.run_id !== state.runId) {
     return state;
   }
 
-  // 0. 任务终态：锁定 ended=true，阻断后续一切迟到回调
+  // 0. 优先消费执行端权威累计胜场回调（携带 root_task_id，不受 Context::run_task 子 task_id 影响）
+  const auth = extractAuthoritativeProgress(details);
+  if (auth) {
+    if (
+      state.activeTaskId !== null &&
+      typeof auth.root_task_id === 'number' &&
+      auth.root_task_id !== state.activeTaskId
+    ) {
+      return state;
+    }
+    const completed = Math.max(0, Math.floor(auth.completed ?? 0));
+    const battleSeq = typeof auth.battle === 'number' && Number.isFinite(auth.battle)
+      ? Math.floor(auth.battle)
+      : completed;
+    const rootKey = auth.root_task_id ?? state.activeTaskId ?? 'r';
+    const dedupKey = `auth:${state.runId}:${rootKey}:b${battleSeq}:c${completed}`;
+    if (state.countedKeys.includes(dedupKey)) {
+      return state;
+    }
+    const effectiveTarget =
+      typeof auth.target === 'number' && Number.isFinite(auth.target) && auth.target >= 1
+        ? Math.floor(auth.target)
+        : state.targetCount;
+    const clampedCompleted = Math.min(
+      effectiveTarget ?? Infinity,
+      Math.max(state.completedCount ?? 0, completed),
+    );
+    return {
+      ...state,
+      targetCount: effectiveTarget ?? state.targetCount,
+      completedCount: clampedCompleted,
+      reliable: true,
+      authoritativeProgressSeen: true,
+      countedKeys: [...state.countedKeys, dedupKey],
+      battleCountedInCurrentBattle: true,
+      defeatInCurrentBattle: false,
+    };
+  }
+
+  // 1. 任务终态：仅由外层顶层 activeTaskId 触发，子任务（Context::run_task）终态绝不提前锁死外层轮次
   const terminal = isTaskTerminalMessage(message, details);
   if (terminal) {
-    // 若任务声明成功结束但整轮未捕获任何可信胜利信号，显式标为不可靠（展示 — / N 场）
+    if (
+      state.activeTaskId !== null &&
+      details.task_id !== undefined &&
+      details.task_id !== state.activeTaskId
+    ) {
+      return state;
+    }
     if (terminal === 'succeeded' && state.reliable && (state.completedCount ?? 0) === 0) {
       return {
         ...state,
@@ -200,10 +280,26 @@ function applySingleBoundEvent(
     };
   }
 
-  const nodeName = typeof details.name === 'string' ? details.name : '';
+  // 一旦本轮已进入权威进度路径，不再用旧节点名猜测重复计次
+  if (state.authoritativeProgressSeen) {
+    return state;
+  }
+
+  // 兼容旧/直接回放：若 task_id 与 activeTaskId 一致，或为本轮运行中 Context::run_task 派生的递增子 task_id
+  // （MaaFW 子任务 task_id 单调递增且大于外层 activeTaskId；早于 activeTaskId 的旧任务回调一律丢弃）
+  if (
+    state.activeTaskId !== null &&
+    details.task_id !== undefined &&
+    details.task_id !== state.activeTaskId &&
+    details.task_id < state.activeTaskId
+  ) {
+    return state;
+  }
+
+  const nodeName = resolveNodeName(details);
   if (!nodeName) return state;
 
-  // 1. 进入新一场战斗时重置本场状态（绝不加次）
+  // 2. 进入新一场战斗时重置本场状态（绝不加次）
   if (
     (message === 'Node.PipelineNode.Starting' || message === 'Node.Action.Starting') &&
     BATTLE_START_NODES.has(nodeName)
@@ -217,8 +313,7 @@ function applySingleBoundEvent(
     };
   }
 
-  // 1.5 终章仓满整理/卖狗粮/返回原关节点：绝不加次、绝不重置已完成场次，仅清理当前未落袋胜利标记，
-  // 防止整理或重新选关过程中触发的返回节点被误计为胜场
+  // 2.5 终章仓满整理/卖狗粮/返回原关节点：绝不加次、绝不重置已完成场次
   if (FINALE_RECOVERY_RESET_NODES.has(nodeName)) {
     if (!state.victorySignalInCurrentBattle && !state.defeatInCurrentBattle) return state;
     return {
@@ -228,7 +323,7 @@ function applySingleBoundEvent(
     };
   }
 
-  // 2. 战败/撤退节点命中：锁定本场为战败，清除胜利标记
+  // 3. 战败/撤退节点命中：锁定本场为战败，清除胜利标记
   if (
     (message === 'Node.PipelineNode.Succeeded' ||
       message === 'Node.Action.Succeeded' ||
@@ -249,9 +344,10 @@ function applySingleBoundEvent(
     message === 'Node.Action.Succeeded' ||
     message === 'Node.Recognition.Succeeded';
 
+  const resolvedNodeId = details.node_details?.node_id ?? details.node_id;
   const dedupToken =
-    details.node_id !== undefined
-      ? `node:${details.node_id}`
+    resolvedNodeId !== undefined
+      ? `node:${resolvedNodeId}`
       : details.reco_id !== undefined
         ? `reco:${details.reco_id}`
         : null;
@@ -259,15 +355,12 @@ function applySingleBoundEvent(
     ? `${state.runId}:${details.task_id ?? state.activeTaskId ?? 't'}:${dedupToken}`
     : null;
 
-  // 若该节点已在本轮结算过，直接忽略（防止重复的 连续出击_继续 再次点亮 victorySignalInCurrentBattle，
-  // 导致后续 结算-已返回副本详情 误多算一场！）
   if (dedupKey && state.countedKeys.includes(dedupKey)) {
     return state;
   }
 
   let nextState = state;
 
-  // 3. 记录明确胜利信号（战败状态绝不记录胜利；已结算过的重复节点已在上方拦截）
   if (
     isVictoryEvidenceMsg &&
     BATTLE_VICTORY_SIGNAL_NODES.has(nodeName) &&
@@ -280,7 +373,6 @@ function applySingleBoundEvent(
     };
   }
 
-  // 4. 校验结算终态出口并严格去重计次（每场最多 +1）
   const isContinuousExit = isNodeSucceeded && BATTLE_CONTINUOUS_EXIT_NODES.has(nodeName);
   const isFinalExit = isNodeSucceeded && BATTLE_FINAL_EXIT_NODES.has(nodeName);
   if (!isContinuousExit && !isFinalExit) {
@@ -291,7 +383,6 @@ function applySingleBoundEvent(
     return markFarmingProgressUnreliable(nextState);
   }
 
-  // 战败或本场已计次：记录 dedupKey 防重复回调二次穿透，绝不加次
   if (nextState.defeatInCurrentBattle || nextState.battleCountedInCurrentBattle) {
     return {
       ...nextState,
@@ -299,7 +390,6 @@ function applySingleBoundEvent(
     };
   }
 
-  // 末场/返回地图节点必须先有明确胜利信号（防止战败后返回地图误计）
   if (isFinalExit && !nextState.victorySignalInCurrentBattle) {
     return {
       ...nextState,
@@ -316,8 +406,6 @@ function applySingleBoundEvent(
     ...nextState,
     completedCount: nextCompleted,
     countedKeys: [...nextState.countedKeys, dedupKey],
-    // 连续出击_继续 点击后即转入下一场，提前清空本场标记（同 node_id 重复回调仍由 countedKeys 阻断；
-    // 末场出口仍需新一轮明确胜利信号，绝不会被误触发）
     battleCountedInCurrentBattle: isContinuousExit ? false : true,
     victorySignalInCurrentBattle: isContinuousExit ? false : nextState.victorySignalInCurrentBattle,
     defeatInCurrentBattle: isContinuousExit ? false : nextState.defeatInCurrentBattle,
@@ -334,9 +422,20 @@ export function attachFarmingProgressTaskId(
     activeTaskId: maaTaskId,
     earlyBuffer: [],
   };
-  // 回放早于 startTasks 返回前到达的回调（仅保留匹配该 maaTaskId 或无 task_id 的事件）
   for (const ev of state.earlyBuffer) {
-    if (ev.details.task_id !== undefined && ev.details.task_id !== maaTaskId) {
+    const auth = extractAuthoritativeProgress(ev.details);
+    if (auth) {
+      if (typeof auth.root_task_id === 'number' && auth.root_task_id !== maaTaskId) {
+        continue;
+      }
+      next = applySingleBoundEvent(next, ev.message, ev.details);
+      continue;
+    }
+    if (
+      ev.details.task_id !== undefined &&
+      ev.details.task_id !== maaTaskId &&
+      ev.details.task_id < maaTaskId
+    ) {
       continue;
     }
     next = applySingleBoundEvent(next, ev.message, ev.details);
@@ -351,12 +450,10 @@ export function applyFarmingProgressCallback(
 ): FarmingProgressState {
   if (!state.runId || state.ended) return state;
 
-  // 若尚未拿到 startTasks 返回的 maaTaskId，先暂存事件，待 attachFarmingProgressTaskId 后按真实 task_id 精确回放
   if (state.activeTaskId === null) {
     if (details.run_id && details.run_id !== state.runId) {
       return state;
     }
-    // 防止极端情况下 buffer 无限增长
     const capped =
       state.earlyBuffer.length >= 200
         ? state.earlyBuffer.slice(state.earlyBuffer.length - 199)

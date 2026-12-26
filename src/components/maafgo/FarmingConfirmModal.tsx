@@ -767,10 +767,13 @@ export function FarmingConfirmModal({
             </div>
 
             {/* 不可逆危险项提醒 */}
-            {state.bondFlame && (
-              <div className="mg-callout mg-callout--warn">
+            {state.bondPolicy.tenPlusAction === 'flame' && !state.bondPolicy.hasLegacyConflict && (
+              <div className="mg-callout mg-callout--warn" data-testid="confirm-flame-warning">
                 <Flame className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>已开启自动喂梦火（将消耗迦勒底梦火道具）</span>
+                <span>
+                  已开启 10 级及以上「喂梦火」：仅对授权号位（
+                  {state.bondPolicy.tenPlusSlots.join('、') || '未选'} 号位）每次喂 1 个普通梦火并核实上限 +1。
+                </span>
               </div>
             )}
 
@@ -801,15 +804,21 @@ export function FarmingConfirmModal({
               >
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[13.5px] font-medium text-text-secondary shrink-0">
-                    羁绊换人
+                    羁绊达成
                   </span>
                   <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[13.5px] text-text-primary truncate">
-                      {plan.effectiveBondRotationText}
+                    <span className="text-[13px] text-text-primary truncate">
+                      {plan.effectiveBondTenPlusText}
                     </span>
                     <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
                   </span>
                 </div>
+                {state.bondPolicy.nineAction !== 'off' && (
+                  <div className="flex items-center justify-between gap-3 text-[12px] text-text-secondary">
+                    <span className="text-text-muted shrink-0">升至 9 级</span>
+                    <span className="truncate">{plan.effectiveBondNineText}</span>
+                  </div>
+                )}
                 {plan.effectiveBondRotationCandidateIds &&
                   plan.effectiveBondRotationCandidateIds.length > 0 && (
                     <div

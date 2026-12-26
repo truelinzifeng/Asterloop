@@ -6,6 +6,7 @@ import {
   Edit3,
   Flame,
   FolderOpen,
+  HelpCircle,
   Link2,
   Play,
   Plus,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import {
-  buildBondRotationConflicts,
+  BOND_TEN_PLUS_LEVEL_OPTIONS,
   ensureBackgroundGameDataRefresh,
   FARMING_OPT,
   FINALE_KNOWN_POINTS,
@@ -28,10 +29,10 @@ import {
   findActiveFarmingTask,
   findFinaleTask,
   formatBondRotationSlots,
-  formatBondRotationTriggers,
   formatSchemeMeta,
   listBattleSchemes,
   loadBattleCatalog,
+  openScreencapDir,
   parseSchemeBondRotation,
   readFarmingState,
   readFinaleInventoryState,
@@ -41,7 +42,6 @@ import {
   type AppleCaseName,
   type BattleDisplayCatalog,
   type BattleSchemeSummary,
-  type BondRotationModeName,
   type FarmingRunMode,
   type FinalePointMode,
   type FinaleQuestOrder,
@@ -49,6 +49,8 @@ import {
   type FormationModeName,
   type StrategyModeName,
   type SupportModeName,
+  type UnifiedBondNineAction,
+  type UnifiedBondTenPlusAction,
 } from '@/services/maafgoFarmingService';
 import { formatFarmingProgressDisplay } from '@/utils/farmingProgressTracker';
 import { OptionEditor } from '@/components/OptionEditor';
@@ -60,7 +62,7 @@ import {
   TeamPreviewStrip,
   TeapotToggle,
 } from './MaafgoFarmingControls';
-import { BondCandidateAvatarGrid, BondTriggerPopover } from './BondRotationControls';
+import { BondCandidateAvatarGrid } from './BondRotationControls';
 import { ServantPickerModal } from './ServantPickerModal';
 import { toast } from 'sonner';
 
@@ -116,6 +118,8 @@ export function FarmingPage() {
   } | null>(null);
   const [showManualSourceInput, setShowManualSourceInput] = useState(false);
   const [bondPickerOpen, setBondPickerOpen] = useState(false);
+  const [bondHelpOpen, setBondHelpOpen] = useState(false);
+  const [openingScreencapDir, setOpeningScreencapDir] = useState(false);
   const [catalog, setCatalog] = useState<BattleDisplayCatalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -128,7 +132,19 @@ export function FarmingPage() {
   const effectiveMode: FarmingRunMode =
     farmingMode === 'finale' && hasFinaleTaskDef ? 'finale' : 'normal';
   const farmingTask = findActiveFarmingTask(instance, effectiveMode);
-  const state = useMemo(() => readFarmingState(farmingTask), [farmingTask]);
+  const preState = useMemo(() => readFarmingState(farmingTask), [farmingTask]);
+  const matchedScheme = useMemo(
+    () =>
+      preState.useScheme
+        ? (schemes.find((s) => s.filename === preState.schemeSource.trim()) ?? null)
+        : null,
+    [preState.useScheme, schemes, preState.schemeSource],
+  );
+  const schemeBondRot = useMemo(() => parseSchemeBondRotation(matchedScheme), [matchedScheme]);
+  const state = useMemo(
+    () => readFarmingState(farmingTask, schemeBondRot),
+    [farmingTask, schemeBondRot],
+  );
   const finaleState = useMemo(
     () =>
       effectiveMode === 'finale'
@@ -236,14 +252,6 @@ export function FarmingPage() {
     }
   }, [schemeQuery, editingTarget, state.schemeSource, schemes.length]);
 
-  const matchedScheme = useMemo(
-    () =>
-      state.useScheme
-        ? (schemes.find((s) => s.filename === state.schemeSource.trim()) ?? null)
-        : null,
-    [state.useScheme, schemes, state.schemeSource],
-  );
-
   const isRunning = Boolean(instance?.isRunning);
 
   if (!instance || !farmingTask) {
@@ -288,13 +296,6 @@ export function FarmingPage() {
   const setCheckbox = (key: string, caseNames: string[]) => {
     ensureFarmingEnabled();
     setTaskOptionValue(instance.id, farmingTask.id, key, { type: 'checkbox', caseNames });
-  };
-
-  const toggleSlot = (key: string, current: string[], slotKey: string) => {
-    const next = current.includes(slotKey)
-      ? current.filter((s) => s !== slotKey)
-      : [...current, slotKey];
-    setCheckbox(key, next);
   };
 
   const handleSelectScheme = (filename: string) => {
@@ -764,55 +765,204 @@ export function FarmingPage() {
     </div>
   );
 
-  const schemeBondRot = parseSchemeBondRotation(matchedScheme);
-  const customBondRot = state.bondRotationCustom;
+  const bondPolicy = state.bondPolicy;
 
-  const readLiveCustomBondRot = () => {
+  const readLiveBondPolicy = () => {
     const liveInst = useAppStore.getState().getActiveInstance();
     const liveTask = findActiveFarmingTask(liveInst, effectiveMode);
-    return readFarmingState(liveTask).bondRotationCustom;
+    return readFarmingState(liveTask, schemeBondRot).bondPolicy;
   };
 
-  const writeBondRotationTriggers = (nextMax: boolean, nextLevels: number[]) => {
-    const sortedLevels = Array.from(
-      new Set(nextLevels.filter((n) => Number.isInteger(n) && n >= 9 && n <= 15)),
-    ).sort((a, b) => a - b);
-    const caseNames: string[] = [];
-    if (nextMax) caseNames.push('max');
-    if (sortedLevels.includes(9)) caseNames.push('nine');
-    setCheckbox(FARMING_OPT.BOND_ROTATION_TRIGGERS, caseNames);
-    setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', sortedLevels.join(','));
-  };
-
-  const toggleBondTriggerMax = () => {
-    const live = readLiveCustomBondRot();
-    writeBondRotationTriggers(!live.replaceMax, live.replaceLevels);
-  };
-
-  const toggleBondTriggerLevel = (lv: number) => {
-    const live = readLiveCustomBondRot();
-    const next = live.replaceLevels.includes(lv)
-      ? live.replaceLevels.filter((x) => x !== lv)
-      : [...live.replaceLevels, lv];
-    writeBondRotationTriggers(live.replaceMax, next);
-  };
-
-  const writeBondRotationSlots = (nextSlots: number[]) => {
-    const clean = Array.from(
-      new Set(nextSlots.filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)),
-    ).sort((a, b) => a - b);
+  const syncLegacyBondSwitches = (
+    nextTenAction: UnifiedBondTenPlusAction,
+    nextTenSlots: number[],
+    nextTenLevels: number[],
+    nextNineAction: UnifiedBondNineAction,
+    nextNineSlots: number[],
+    nextRotSource: 'inherit' | 'custom',
+  ) => {
+    setSelect(FARMING_OPT.BOND_TEN_PLUS_ACTION, nextTenAction);
+    setInput(FARMING_OPT.BOND_TEN_PLUS_LEVELS, 'ten_plus_levels', nextTenLevels.join(','));
+    setSelect(FARMING_OPT.BOND_NINE_ACTION, nextNineAction);
     setCheckbox(
-      FARMING_OPT.BOND_ROTATION_SLOTS,
-      clean.map((n) => `slot${n}`),
+      FARMING_OPT.BOND_NINE_UNIFIED_SLOTS,
+      nextNineSlots.map((n) => `slot${n}`),
+    );
+
+    // 同步写入兼容旧键，确保确认弹窗、旧选项读取器与出站 pipeline_override 完全一致
+    setSwitch(FARMING_OPT.BOND_FLAME, nextTenAction === 'flame');
+    if (nextTenAction === 'flame') {
+      setCheckbox(
+        FARMING_OPT.BOND_FLAME_SLOTS,
+        nextTenSlots.map((n) => `slot${n}`),
+      );
+    }
+    setSwitch(FARMING_OPT.BOND_MAX_STOP, nextTenAction === 'stop');
+    if (nextTenAction === 'stop') {
+      setCheckbox(
+        FARMING_OPT.BOND_MAX_SLOTS,
+        nextTenSlots.map((n) => `slot${n}`),
+      );
+    }
+    setSwitch(FARMING_OPT.BOND_NINE_STOP, nextNineAction === 'stop');
+    if (nextNineAction === 'stop') {
+      setCheckbox(
+        FARMING_OPT.BOND_NINE_SLOTS,
+        nextNineSlots.map((n) => `slot${n}`),
+      );
+    }
+
+    const needsRot = nextTenAction === 'rotate' || nextNineAction === 'rotate';
+    if (!needsRot) {
+      setSelect(FARMING_OPT.BOND_ROTATION, 'off');
+      setCheckbox(FARMING_OPT.BOND_ROTATION_TRIGGERS, []);
+      setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', '');
+    } else {
+      setSelect(FARMING_OPT.BOND_ROTATION, nextRotSource);
+      const triggers: string[] = [];
+      if (nextTenAction === 'rotate' && nextTenLevels.length === 0) triggers.push('max');
+      if (nextNineAction === 'rotate') triggers.push('nine');
+      const levels = Array.from(
+        new Set<number>([
+          ...(nextNineAction === 'rotate' ? [9] : []),
+          ...(nextTenAction === 'rotate' ? nextTenLevels : []),
+        ]),
+      ).sort((a, b) => a - b);
+      const rotSlots = Array.from(
+        new Set<number>([
+          ...(nextTenAction === 'rotate' ? nextTenSlots : []),
+          ...(nextNineAction === 'rotate' ? nextNineSlots : []),
+        ]),
+      )
+        .filter((s) => s >= 4 && s <= 6)
+        .sort((a, b) => a - b);
+      setCheckbox(FARMING_OPT.BOND_ROTATION_TRIGGERS, triggers);
+      setInput(FARMING_OPT.BOND_ROTATION_LEVELS, 'bond_rotation_levels', levels.join(','));
+      setCheckbox(
+        FARMING_OPT.BOND_ROTATION_SLOTS,
+        (rotSlots.length > 0 ? rotSlots : [4, 5, 6]).map((n) => `slot${n}`),
+      );
+    }
+  };
+
+  const handleSelectTenPlusAction = (nextAction: UnifiedBondTenPlusAction) => {
+    const live = readLiveBondPolicy();
+    let nextSlots = live.tenPlusSlots;
+    if (nextAction === 'stop' && nextSlots.length === 0) {
+      nextSlots = [1, 2, 3, 4, 5, 6];
+    } else if (nextAction === 'rotate') {
+      const backline = nextSlots.filter((s) => s >= 4 && s <= 6);
+      nextSlots = backline.length > 0 ? backline : [4, 5, 6];
+    } else if (nextAction === 'flame') {
+      // 喂梦火绝不自动全选号位；若此前已有明确勾选则保留，否则让用户显式勾选
+      nextSlots = state.bondFlameSlots
+        .map((s) => Number(s.replace(/^slot/, '')))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 6);
+    }
+    const nextLevels =
+      nextAction === 'flame'
+        ? live.tenPlusLevels.filter((lv) => lv >= 10 && lv <= 14)
+        : live.tenPlusLevels;
+    const nextRotSource =
+      nextAction === 'rotate' && !schemeBondRot?.enabled ? 'custom' : live.rotationSource;
+    syncLegacyBondSwitches(
+      nextAction,
+      nextSlots,
+      nextLevels,
+      live.nineAction,
+      live.nineSlots,
+      nextRotSource,
     );
   };
 
-  const toggleBondSlot = (slotNum: number) => {
-    const live = readLiveCustomBondRot();
-    const next = live.slots.includes(slotNum)
-      ? live.slots.filter((x) => x !== slotNum)
-      : [...live.slots, slotNum];
-    writeBondRotationSlots(next);
+  const handleToggleTenPlusLevel = (lv: number) => {
+    const live = readLiveBondPolicy();
+    const nextLevels = live.tenPlusLevels.includes(lv)
+      ? live.tenPlusLevels.filter((x) => x !== lv)
+      : [...live.tenPlusLevels, lv].sort((a, b) => a - b);
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      nextLevels,
+      live.nineAction,
+      live.nineSlots,
+      live.rotationSource,
+    );
+  };
+
+  const handleClearTenPlusLevels = () => {
+    const live = readLiveBondPolicy();
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      [],
+      live.nineAction,
+      live.nineSlots,
+      live.rotationSource,
+    );
+  };
+
+  const handleToggleTenPlusSlot = (slotNum: number) => {
+    const live = readLiveBondPolicy();
+    const nextSlots = live.tenPlusSlots.includes(slotNum)
+      ? live.tenPlusSlots.filter((x) => x !== slotNum)
+      : [...live.tenPlusSlots, slotNum].sort((a, b) => a - b);
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      nextSlots,
+      live.tenPlusLevels,
+      live.nineAction,
+      live.nineSlots,
+      live.rotationSource,
+    );
+  };
+
+  const handleSelectNineAction = (nextAction: UnifiedBondNineAction) => {
+    const live = readLiveBondPolicy();
+    let nextSlots = live.nineSlots;
+    if (nextAction === 'rotate') {
+      const backline = nextSlots.filter((s) => s >= 4 && s <= 6);
+      nextSlots = backline.length > 0 ? backline : [4, 5, 6];
+    } else if (nextAction === 'stop' && nextSlots.length === 0) {
+      nextSlots = [1, 2, 3, 4, 5, 6];
+    }
+    const nextRotSource =
+      nextAction === 'rotate' && !schemeBondRot?.enabled ? 'custom' : live.rotationSource;
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      live.tenPlusLevels,
+      nextAction,
+      nextSlots,
+      nextRotSource,
+    );
+  };
+
+  const handleToggleNineSlot = (slotNum: number) => {
+    const live = readLiveBondPolicy();
+    const nextSlots = live.nineSlots.includes(slotNum)
+      ? live.nineSlots.filter((x) => x !== slotNum)
+      : [...live.nineSlots, slotNum].sort((a, b) => a - b);
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      live.tenPlusLevels,
+      live.nineAction,
+      nextSlots,
+      live.rotationSource,
+    );
+  };
+
+  const handleSetRotationSource = (nextSource: 'inherit' | 'custom') => {
+    const live = readLiveBondPolicy();
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      live.tenPlusLevels,
+      live.nineAction,
+      live.nineSlots,
+      nextSource,
+    );
   };
 
   const writeBondRotationCandidates = (ids: number[]) => {
@@ -825,33 +975,32 @@ export function FarmingPage() {
     setSelect(FARMING_OPT.BOND_ROTATION_CAND_3, 'none');
   };
 
-  const handleSelectBondRotationMode = (nextMode: BondRotationModeName) => {
-    setSelect(FARMING_OPT.BOND_ROTATION, nextMode);
-    if (nextMode === 'custom') {
-      if (customBondRot.slots.length === 0) {
-        writeBondRotationSlots([4, 5, 6]);
-      }
-      if (!customBondRot.replaceMax && customBondRot.replaceLevels.length === 0) {
-        writeBondRotationTriggers(false, [10]);
-      }
+  const handleCopySchemeBondRotToCustom = () => {
+    const live = readLiveBondPolicy();
+    if (schemeBondRot && schemeBondRot.servantIds.length > 0) {
+      writeBondRotationCandidates(schemeBondRot.servantIds);
+      toast.success('已复制方案备选名单到「本任务设置」（不修改原编队文件）');
     }
+    syncLegacyBondSwitches(
+      live.tenPlusAction,
+      live.tenPlusSlots,
+      live.tenPlusLevels,
+      live.nineAction,
+      live.nineSlots,
+      'custom',
+    );
   };
 
-  const handleCopySchemeBondRotToCustom = () => {
-    setSelect(FARMING_OPT.BOND_ROTATION, 'custom');
-    if (schemeBondRot) {
-      const backlineOnly = schemeBondRot.slots.filter((s) => s >= 4 && s <= 6);
-      writeBondRotationSlots(backlineOnly.length > 0 ? backlineOnly : [4, 5, 6]);
-      const hasAnyTrigger = schemeBondRot.replaceMax || schemeBondRot.replaceLevels.length > 0;
-      writeBondRotationTriggers(
-        schemeBondRot.replaceMax,
-        hasAnyTrigger ? schemeBondRot.replaceLevels : [10],
-      );
-      writeBondRotationCandidates(schemeBondRot.servantIds);
-      toast.success('已复制方案换人名单到「本任务设置」（不修改原编队文件）');
-    } else {
-      writeBondRotationSlots([4, 5, 6]);
-      writeBondRotationTriggers(false, [10]);
+  const handleOpenScreencapDir = async () => {
+    if (openingScreencapDir) return;
+    setOpeningScreencapDir(true);
+    try {
+      await openScreencapDir();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(`无法打开截图文件夹：${msg}`);
+    } finally {
+      setOpeningScreencapDir(false);
     }
   };
 
@@ -862,218 +1011,414 @@ export function FarmingPage() {
     setEditingTarget({ filename: scheme.filename, displayName: label, tab: 'team' });
   };
 
-  const bondRotationConflicts = buildBondRotationConflicts(state, {
-    active:
-      (state.bondRotationMode === 'custom' && customBondRot.servantIds.length > 0) ||
-      (state.bondRotationMode === 'inherit' && Boolean(schemeBondRot?.enabled)),
-    replaceMax:
-      state.bondRotationMode === 'custom'
-        ? customBondRot.replaceMax
-        : Boolean(schemeBondRot?.replaceMax),
-    replaceLevels:
-      state.bondRotationMode === 'custom'
-        ? customBondRot.replaceLevels
-        : (schemeBondRot?.replaceLevels ?? []),
-    slots:
-      state.bondRotationMode === 'custom'
-        ? customBondRot.slots
-        : (schemeBondRot?.slots ?? [4, 5, 6]),
-  });
+  const needsBackupQueue =
+    bondPolicy.tenPlusAction === 'rotate' || bondPolicy.nineAction === 'rotate';
 
-  const bondRotationSection = (
-    <div className="mg-setting-group" data-testid="farming-bond-rotation-section">
-      <div className="mg-section-title">羁绊换人</div>
-      <div className="space-y-2.5">
-        <div
-          className="mg-seg mg-seg--full mg-seg--cols-3"
-          role="radiogroup"
-          aria-label="羁绊换人模式"
-        >
+  const bondUnifiedSection = (
+    <div className="mg-setting-group" data-testid="farming-bond-section">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <div className="flex items-center gap-1 min-w-0">
+          <span className="mg-section-title !mb-0">羁绊达成处理</span>
           <button
             type="button"
-            data-testid="bond-rot-mode-off"
-            data-active={state.bondRotationMode === 'off'}
-            disabled={isRunning}
-            onClick={() => handleSelectBondRotationMode('off')}
-            className="mg-seg__item"
+            data-testid="bond-policy-help-btn"
+            aria-label="查看羁绊达成与留图规则"
+            aria-expanded={bondHelpOpen}
+            onClick={() => setBondHelpOpen((v) => !v)}
+            className="p-0.5 rounded text-text-muted hover:text-text-primary hover:bg-bg-hover cursor-pointer transition-colors"
+            title="查看羁绊达成与留图规则"
           >
-            关闭
-          </button>
-          <button
-            type="button"
-            data-testid="bond-rot-mode-inherit"
-            data-active={state.bondRotationMode === 'inherit'}
-            disabled={isRunning}
-            onClick={() => handleSelectBondRotationMode('inherit')}
-            className="mg-seg__item"
-          >
-            沿用方案
-          </button>
-          <button
-            type="button"
-            data-testid="bond-rot-mode-custom"
-            data-active={state.bondRotationMode === 'custom'}
-            disabled={isRunning}
-            onClick={() => handleSelectBondRotationMode('custom')}
-            className="mg-seg__item"
-          >
-            本任务设置
+            <HelpCircle className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {state.bondRotationMode === 'off' && (
-          <div className="text-[12px] text-text-muted">本次周回不执行羁绊自动换人。</div>
-        )}
+        <button
+          type="button"
+          data-testid="bond-open-screencap-btn"
+          disabled={openingScreencapDir}
+          onClick={() => void handleOpenScreencapDir()}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium text-text-secondary hover:text-text-primary hover:bg-bg-hover border border-border/80 cursor-pointer transition-colors shrink-0 disabled:opacity-50"
+          title="在系统文件管理器中打开羁绊达成截图目录（debug/screencap/）"
+        >
+          <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>打开截图文件夹</span>
+        </button>
+      </div>
 
-        {state.bondRotationMode === 'inherit' && (
+      {bondHelpOpen && (
+        <div
+          data-testid="bond-policy-help-popover"
+          className="rounded-lg border border-border bg-bg-tertiary/70 p-2.5 mb-2.5 text-[11.5px] text-text-secondary leading-relaxed space-y-1"
+          role="note"
+        >
+          <p>
+            <strong className="text-text-primary">自动留图：</strong>刚升至 10–15 级一律先保存 1 张达成截图到{' '}
+            <code>debug/screencap/</code>（末场与仅留图同样保存）；刚升至 9 级不保存纪念截图。
+          </p>
+          <p>
+            <strong className="text-text-primary">互斥策略：</strong>10 级及以上在「仅留图 / 喂梦火 / 换人 / 停止」中单选，指定等级筛选只限制额外动作，不限制留图；9 级规则独立生效。
+          </p>
+          <p>
+            <strong className="text-text-primary">停止与梦火：</strong>选「停止」会直接停在该羁绊达成画面；选「喂梦火」仅对授权自有号位每次喂 1 个普通梦火并核实上限 +1，无需开启换人或填写名单。
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {bondPolicy.hasLegacyConflict && (
           <div
-            className="rounded-lg border border-border bg-bg-secondary/45 p-2.5 space-y-2"
-            data-testid="bond-rot-inherit-card"
+            className="rounded-md border border-warning/50 bg-warning/10 p-2.5 space-y-1.5 text-[12px] text-warning leading-snug"
+            data-testid="bond-legacy-conflict"
           >
-            {schemeBondRot?.enabled ? (
-              <>
-                <div className="text-[12px] text-text-secondary space-y-0.5">
-                  <div>
-                    条件：
-                    <strong className="text-text-primary">
-                      {formatBondRotationTriggers(
-                        schemeBondRot.replaceMax,
-                        schemeBondRot.replaceLevels,
-                      )}
-                    </strong>
-                  </div>
-                  <div>
-                    号位：
-                    <strong className="text-text-primary">
-                      {formatBondRotationSlots(schemeBondRot.slots)}
-                    </strong>
-                  </div>
-                </div>
-                <BondCandidateAvatarGrid
-                  servantIds={schemeBondRot.servantIds}
-                  region={editorRegion}
-                  catalog={catalog}
-                  editable={false}
-                  testId="bond-rot-inherit-avatars"
-                />
-              </>
-            ) : (
-              <div className="text-[12px] text-text-muted">
-                {matchedScheme
-                  ? '当前编队方案未配置换人候选。'
-                  : '未选择本地方案，或直接用游戏当前队伍。'}
-              </div>
-            )}
-            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-              {matchedScheme && (
-                <button
-                  type="button"
-                  data-testid="bond-rot-edit-scheme"
-                  disabled={isRunning}
-                  onClick={() => openMatchedSchemeInEditor(matchedScheme)}
-                  className="mg-btn mg-btn--sm flex-1"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>编辑方案</span>
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="bond-rot-copy-to-custom"
-                disabled={isRunning}
-                onClick={handleCopySchemeBondRotToCustom}
-                className="mg-btn mg-btn--sm flex-1"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>转为本任务修改</span>
-              </button>
+            <div className="flex items-start gap-1.5 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>检测到旧配置存在互斥冲突</span>
             </div>
+            {bondPolicy.legacyConflictReasons.map((msg, i) => (
+              <div key={i}>{msg}</div>
+            ))}
           </div>
         )}
 
-        {state.bondRotationMode === 'custom' && (
-          <div className="space-y-3" data-testid="bond-rot-custom-panel">
-            <BondTriggerPopover
-              replaceMax={customBondRot.replaceMax}
-              replaceLevels={customBondRot.replaceLevels}
-              disabled={isRunning}
-              onToggleMax={toggleBondTriggerMax}
-              onToggleLevel={toggleBondTriggerLevel}
-            />
+        {/* 1. 10 级及以上互斥策略（自动留图） */}
+        <div className="space-y-2" data-testid="bond-ten-plus-block">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-medium text-text-secondary">10 级及以上</span>
+            <span className="text-[11px] text-text-muted">均自动留图</span>
+          </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[12.5px] font-medium text-text-secondary">后排号位</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {[4, 5, 6].map((slotNum) => {
-                  const active = customBondRot.slots.includes(slotNum);
-                  return (
-                    <button
-                      key={slotNum}
-                      type="button"
-                      data-testid={`bond-rot-slot-${slotNum}`}
-                      data-active={active}
-                      disabled={isRunning}
-                      onClick={() => toggleBondSlot(slotNum)}
-                      className="mg-slot-chip justify-center w-full"
-                    >
-                      {slotNum} 号位
-                    </button>
-                  );
-                })}
+          <div
+            className="mg-seg mg-seg--full mg-seg--cols-4"
+            role="radiogroup"
+            aria-label="10 级及以上达成后动作"
+          >
+            {(
+              [
+                { value: 'none', label: '仅留图' },
+                { value: 'flame', label: '喂梦火' },
+                { value: 'rotate', label: '换人' },
+                { value: 'stop', label: '停止' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`bond-ten-plus-${opt.value}`}
+                data-active={!bondPolicy.hasLegacyConflict && bondPolicy.tenPlusAction === opt.value}
+                disabled={isRunning}
+                onClick={() => handleSelectTenPlusAction(opt.value)}
+                className="mg-seg__item text-[12px]"
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {bondPolicy.tenPlusAction === 'none' && !bondPolicy.hasLegacyConflict && (
+            <div className="text-[11.5px] text-text-muted leading-snug">
+              新升至 10–15 级时自动保存达成截图并继续，不消耗梦火、不换人、不停止。
+            </div>
+          )}
+
+          {bondPolicy.tenPlusAction !== 'none' && !bondPolicy.hasLegacyConflict && (
+            <div className="space-y-2 pt-0.5">
+              {/* 号位选择 */}
+              <div className="space-y-1">
+                <div className="text-[11.5px] text-text-secondary">
+                  {bondPolicy.tenPlusAction === 'flame'
+                    ? '授权喂梦火号位（自有）'
+                    : bondPolicy.tenPlusAction === 'rotate'
+                      ? '参与换人后排号位'
+                      : '监控停止号位'}
+                </div>
+                {bondPolicy.tenPlusAction === 'rotate' ? (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[4, 5, 6].map((slotNum) => (
+                      <button
+                        key={slotNum}
+                        type="button"
+                        data-testid={`bond-ten-slot-${slotNum}`}
+                        data-active={bondPolicy.tenPlusSlots.includes(slotNum)}
+                        disabled={isRunning}
+                        onClick={() => handleToggleTenPlusSlot(slotNum)}
+                        className="mg-slot-chip justify-center w-full"
+                      >
+                        {slotNum} 号位
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {SLOT_OPTIONS.map((slot, idx) => {
+                      const slotNum = idx + 1;
+                      return (
+                        <button
+                          key={slot.key}
+                          type="button"
+                          data-testid={`bond-ten-slot-${slotNum}`}
+                          data-active={bondPolicy.tenPlusSlots.includes(slotNum)}
+                          disabled={isRunning}
+                          onClick={() => handleToggleTenPlusSlot(slotNum)}
+                          className="mg-slot-chip"
+                        >
+                          {slot.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+
+              {/* 可选指定等级筛选（仅限制额外动作，绝不限制 10–15 级留图） */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] text-text-secondary">指定等级筛选（可选）</span>
+                  {bondPolicy.tenPlusLevels.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={handleClearTenPlusLevels}
+                      className="text-[11px] text-accent hover:underline cursor-pointer"
+                    >
+                      恢复全部
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(bondPolicy.tenPlusAction === 'flame'
+                    ? ([10, 11, 12, 13, 14] as const)
+                    : BOND_TEN_PLUS_LEVEL_OPTIONS
+                  ).map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      data-testid={`bond-ten-level-${lv}`}
+                      data-active={bondPolicy.tenPlusLevels.includes(lv)}
+                      disabled={isRunning}
+                      onClick={() => handleToggleTenPlusLevel(lv)}
+                      className="mg-slot-chip !min-w-[36px] !px-1.5 text-[11.5px]"
+                    >
+                      {lv}级
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[11px] text-text-muted leading-snug">
+                  {bondPolicy.tenPlusLevels.length > 0
+                    ? `仅 ${bondPolicy.tenPlusLevels.join('、')} 级触发此动作；其余 10–15 级仍照常留图。`
+                    : bondPolicy.tenPlusAction === 'flame'
+                      ? '不选则 10–14 级新满绊均喂 1 个普通梦火（15 级自动安全停下）。'
+                      : '不选则 10–15 级新达成全部触发。'}
+                </div>
+              </div>
+
+              {bondPolicy.tenPlusAction === 'flame' && (
+                <div
+                  className="flex items-start gap-1.5 rounded-lg border border-warning/40 bg-warning/10 p-2 text-[11.5px] text-warning leading-snug"
+                  data-testid="bond-flame-notice"
+                >
+                  <Flame className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    仅对勾选自有号位每次喂 1 个普通梦火并核实上限 +1，无需开启换人或候选名单；梦火/QP 不足或已达 15 级将留图并安全停下，绝不自动改用换人。
+                  </span>
+                </div>
+              )}
+
+              {bondPolicy.tenPlusAction === 'stop' && (
+                <div className="text-[11.5px] text-text-muted leading-snug">
+                  截图后立刻停在本张羁绊达成画面（不点继续、不进编队），已赢本场照常计入完成场数。
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 2. 升至 9 级独立配置（不留纪念图，可与 10+ 策略并存） */}
+        <div className="space-y-2 pt-2.5 border-t border-border/80" data-testid="bond-nine-block">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-medium text-text-secondary">升至 9 级</span>
+            <span className="text-[11px] text-text-muted">不留纪念图</span>
+          </div>
+          <div
+            className="mg-seg mg-seg--full mg-seg--cols-3"
+            role="radiogroup"
+            aria-label="升至 9 级处理方式"
+          >
+            {(
+              [
+                { value: 'off', label: '不处理' },
+                { value: 'rotate', label: '9 级换人' },
+                { value: 'stop', label: '9 级停止' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`bond-nine-${opt.value}`}
+                data-active={bondPolicy.nineAction === opt.value}
+                disabled={isRunning}
+                onClick={() => handleSelectNineAction(opt.value)}
+                className="mg-seg__item text-[12px]"
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {bondPolicy.nineAction === 'rotate' && (
+            <div className="grid grid-cols-3 gap-1.5">
+              {[4, 5, 6].map((slotNum) => (
+                <button
+                  key={slotNum}
+                  type="button"
+                  data-testid={`bond-nine-slot-${slotNum}`}
+                  data-active={bondPolicy.nineSlots.includes(slotNum)}
+                  disabled={isRunning}
+                  onClick={() => handleToggleNineSlot(slotNum)}
+                  className="mg-slot-chip justify-center w-full"
+                >
+                  {slotNum} 号位
+                </button>
+              ))}
+            </div>
+          )}
+
+          {bondPolicy.nineAction === 'stop' && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {SLOT_OPTIONS.map((slot, idx) => {
+                const slotNum = idx + 1;
+                return (
+                  <button
+                    key={slot.key}
+                    type="button"
+                    data-testid={`bond-nine-slot-${slotNum}`}
+                    data-active={bondPolicy.nineSlots.includes(slotNum)}
+                    disabled={isRunning}
+                    onClick={() => handleToggleNineSlot(slotNum)}
+                    className="mg-slot-chip"
+                  >
+                    {slot.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 3. 备选换上场队列（仅在 9 级换人或 10+ 换人启用时展示；可编辑队列末尾始终有「＋」） */}
+        {needsBackupQueue && (
+          <div className="space-y-2 pt-2.5 border-t border-border/80" data-testid="bond-backup-queue-section">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-medium text-text-secondary">
+                备选换上场
+                {bondPolicy.effectiveCandidateIds.length > 0
+                  ? `（${bondPolicy.effectiveCandidateIds.length}）`
+                  : ''}
+              </span>
+              {catalogError && (
+                <button
+                  type="button"
+                  onClick={() => void fetchCatalog(true)}
+                  className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                >
+                  重试资料
+                </button>
+              )}
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-text-secondary">
-                  候选顺序{customBondRot.servantIds.length > 0 ? `（${customBondRot.servantIds.length}）` : ''}
-                </span>
-                <div className="flex items-center gap-2">
-                  {catalogError && (
+            <div
+              className="mg-seg mg-seg--full mg-seg--cols-2"
+              role="radiogroup"
+              aria-label="备选换上场名单来源"
+            >
+              <button
+                type="button"
+                data-testid="bond-rot-mode-inherit"
+                data-active={bondPolicy.rotationSource === 'inherit'}
+                disabled={isRunning}
+                onClick={() => handleSetRotationSource('inherit')}
+                className="mg-seg__item text-[12px]"
+              >
+                沿用方案
+              </button>
+              <button
+                type="button"
+                data-testid="bond-rot-mode-custom"
+                data-active={bondPolicy.rotationSource === 'custom'}
+                disabled={isRunning}
+                onClick={() => handleSetRotationSource('custom')}
+                className="mg-seg__item text-[12px]"
+              >
+                本任务设置
+              </button>
+            </div>
+
+            {bondPolicy.rotationSource === 'inherit' ? (
+              <div
+                className="rounded-lg border border-border bg-bg-secondary/45 p-2.5 space-y-2"
+                data-testid="bond-rot-inherit-card"
+              >
+                {schemeBondRot?.enabled ? (
+                  <>
+                    <div className="text-[11.5px] text-text-muted">
+                      方案名单（{formatBondRotationSlots(schemeBondRot.slots)} · 只读，不会静默改写原方案）
+                    </div>
+                    <BondCandidateAvatarGrid
+                      servantIds={schemeBondRot.servantIds}
+                      region={editorRegion}
+                      catalog={catalog}
+                      editable={false}
+                      testId="bond-rot-inherit-avatars"
+                    />
+                  </>
+                ) : (
+                  <div className="text-[12px] text-text-muted">
+                    {matchedScheme
+                      ? '当前编队方案未配置备选换上场名单。'
+                      : '未选择本地方案，或直接用游戏当前队伍。'}
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  {matchedScheme && (
                     <button
                       type="button"
-                      onClick={() => void fetchCatalog(true)}
-                      className="text-[11.5px] text-accent hover:underline cursor-pointer"
+                      data-testid="bond-rot-edit-scheme"
+                      disabled={isRunning}
+                      onClick={() => openMatchedSchemeInEditor(matchedScheme)}
+                      className="mg-btn mg-btn--sm flex-1"
                     >
-                      重试资料
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>编辑方案</span>
                     </button>
                   )}
                   <button
                     type="button"
-                    data-testid="bond-rot-manage-btn"
+                    data-testid="bond-rot-copy-to-custom"
                     disabled={isRunning}
-                    onClick={() => setBondPickerOpen(true)}
-                    className="text-[12px] text-accent hover:underline cursor-pointer disabled:opacity-50"
+                    onClick={handleCopySchemeBondRotToCustom}
+                    className="mg-btn mg-btn--sm flex-1"
                   >
-                    {customBondRot.servantIds.length > 0 ? '编辑名单' : '选择从者'}
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>转为本任务修改</span>
                   </button>
                 </div>
               </div>
-              <BondCandidateAvatarGrid
-                servantIds={customBondRot.servantIds}
-                region={editorRegion}
-                catalog={catalog}
-                editable
-                disabled={isRunning}
-                testId="bond-rot-avatar-grid"
-                onReorder={writeBondRotationCandidates}
-                onOpenPicker={() => setBondPickerOpen(true)}
-              />
-            </div>
-          </div>
-        )}
-
-        {bondRotationConflicts.length > 0 && (
-          <div
-            className="rounded-md border border-warning/40 bg-warning/10 p-2 space-y-1 text-[11.5px] text-warning leading-snug"
-            data-testid="bond-rot-conflicts"
-          >
-            {bondRotationConflicts.map((msg, i) => (
-              <div key={i} className="flex items-start gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{msg}</span>
+            ) : (
+              <div className="space-y-1.5" data-testid="bond-rot-custom-panel">
+                <BondCandidateAvatarGrid
+                  servantIds={bondPolicy.customCandidateIds}
+                  region={editorRegion}
+                  catalog={catalog}
+                  editable
+                  disabled={isRunning}
+                  testId="bond-rot-avatar-grid"
+                  onReorder={writeBondRotationCandidates}
+                  onOpenPicker={() => setBondPickerOpen(true)}
+                />
+                <div className="text-[11px] text-text-muted">
+                  按顺序依次替补，拖动头像调序，点击末尾「＋」添加或删减。
+                </div>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>
@@ -1335,8 +1680,8 @@ export function FarmingPage() {
         </div>
       )}
 
-      {/* 柱子战将羁绊换人置前，便于直接选人、设级与调序 */}
-      {effectiveMode === 'finale' && bondRotationSection}
+      {/* 柱子战将统一羁绊达成处理置前，普通模式置于助战下方 */}
+      {effectiveMode === 'finale' && bondUnifiedSection}
 
       {/* 1. 基础开关 */}
       <div className="mg-setting-group">
@@ -1440,122 +1785,8 @@ export function FarmingPage() {
         </div>
       </div>
 
-      {/* 普通模式下羁绊换人置于羁绊停止上方 */}
-      {effectiveMode !== 'finale' && bondRotationSection}
-
-      {/* 3. 羁绊停止与梦火 */}
-      <div className="mg-setting-group">
-        <div className="mg-section-title">羁绊停止与梦火</div>
-        <div className="space-y-3">
-          <div className="space-y-2">
-            <div className="mg-setting-row">
-              <span className="mg-setting-label">满羁绊停止</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={state.bondMaxStop}
-                data-testid="farming-bond-max-stop"
-                disabled={isRunning}
-                onClick={() => setSwitch(FARMING_OPT.BOND_MAX_STOP, !state.bondMaxStop)}
-                className="mg-switch"
-              />
-            </div>
-            {state.bondMaxStop && (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {SLOT_OPTIONS.map((slot) => (
-                  <button
-                    key={slot.key}
-                    type="button"
-                    data-active={state.bondMaxSlots.includes(slot.key)}
-                    disabled={isRunning}
-                    onClick={() =>
-                      toggleSlot(FARMING_OPT.BOND_MAX_SLOTS, state.bondMaxSlots, slot.key)
-                    }
-                    className="mg-slot-chip"
-                  >
-                    {slot.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <div className="mg-setting-row">
-              <span className="mg-setting-label">升至 9 级停止</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={state.bondNineStop}
-                data-testid="farming-bond-nine-stop"
-                disabled={isRunning}
-                onClick={() => setSwitch(FARMING_OPT.BOND_NINE_STOP, !state.bondNineStop)}
-                className="mg-switch"
-              />
-            </div>
-            {state.bondNineStop && (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {SLOT_OPTIONS.map((slot) => (
-                  <button
-                    key={slot.key}
-                    type="button"
-                    data-active={state.bondNineSlots.includes(slot.key)}
-                    disabled={isRunning}
-                    onClick={() =>
-                      toggleSlot(FARMING_OPT.BOND_NINE_SLOTS, state.bondNineSlots, slot.key)
-                    }
-                    className="mg-slot-chip"
-                  >
-                    {slot.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2 pt-2 border-t border-border">
-            <div className="mg-setting-row">
-              <span className="mg-setting-label inline-flex items-center gap-1.5">
-                <Flame className="w-3.5 h-3.5 text-warning shrink-0" />
-                <span>自动喂梦火</span>
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={state.bondFlame}
-                data-testid="farming-bond-flame"
-                disabled={isRunning}
-                onClick={() => setSwitch(FARMING_OPT.BOND_FLAME, !state.bondFlame)}
-                className="mg-switch"
-              />
-            </div>
-            {state.bondFlame && (
-              <>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {SLOT_OPTIONS.map((slot) => (
-                    <button
-                      key={slot.key}
-                      type="button"
-                      data-active={state.bondFlameSlots.includes(slot.key)}
-                      disabled={isRunning}
-                      onClick={() =>
-                        toggleSlot(FARMING_OPT.BOND_FLAME_SLOTS, state.bondFlameSlots, slot.key)
-                      }
-                      className="mg-slot-chip"
-                    >
-                      {slot.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="mg-callout mg-callout--warn text-[12px]">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>将自动消耗「迦勒底梦火」道具，请确认勾选号位。</span>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
+      {/* 普通模式下统一羁绊达成处理（9 级独立 + 10 级及以上互斥四选一） */}
+      {effectiveMode !== 'finale' && bondUnifiedSection}
 
       {/* 4. 高级策略 */}
       <div className="mg-setting-group">
@@ -1718,14 +1949,14 @@ export function FarmingPage() {
       <ServantPickerModal
         open={bondPickerOpen}
         mode="multi"
-        title="配置羁绊换人候选名单"
-        subtitle="支持搜索、筛选、排序与多选；按此顺序依次替补，超过 3 人也将完整传入"
+        title="配置备选换上场从者"
+        subtitle="支持搜索、筛选、排序与多选；按选中顺序追加、去重并保存，超过 3 人也将完整传入"
         catalog={catalog}
         catalogLoading={catalogLoading}
         catalogError={catalogError}
         onRetryCatalog={() => void fetchCatalog(true)}
         region={editorRegion}
-        initialSelectedIds={customBondRot.servantIds}
+        initialSelectedIds={bondPolicy.customCandidateIds}
         onCancel={() => setBondPickerOpen(false)}
         onConfirm={(ids) => {
           writeBondRotationCandidates(ids);

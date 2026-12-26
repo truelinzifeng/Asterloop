@@ -11,10 +11,20 @@ import { generateTaskPipelineOverride } from '@/utils/pipelineOverride';
 import { filterTasksForRun, isTaskSelectedForRun } from '@/utils/taskRunFilter';
 import {
   applyPersonalModePipelineGuards,
+  BOND_NINE_ACTION_OPT_KEY,
+  BOND_NINE_SLOTS_OPT_KEY,
   BOND_ROTATION_CANDIDATES_OPT_KEY,
   BOND_ROTATION_LEVELS_OPT_KEY,
+  BOND_TEN_PLUS_ACTION_OPT_KEY,
+  BOND_TEN_PLUS_LEVELS_OPT_KEY,
+  resolveUnifiedBondPolicy,
   sanitizeTaskForPersonalMode,
+  type UnifiedBondNineAction,
+  type UnifiedBondPolicyState,
+  type UnifiedBondTenPlusAction,
 } from '@/utils/supportSearchPolicy';
+
+export type { UnifiedBondNineAction, UnifiedBondPolicyState, UnifiedBondTenPlusAction };
 
 export const FARMING_TASK_NAME = '芥雏子学姐连续代打';
 export const FARMING_ENTRY = '原生自动战斗_多次入口';
@@ -104,6 +114,10 @@ export const FARMING_OPT = {
   BOND_ROTATION_EXTRA: '换人追加名单',
   BOND_ROTATION_LEVELS: BOND_ROTATION_LEVELS_OPT_KEY,
   BOND_ROTATION_CANDIDATES: BOND_ROTATION_CANDIDATES_OPT_KEY,
+  BOND_TEN_PLUS_ACTION: BOND_TEN_PLUS_ACTION_OPT_KEY,
+  BOND_TEN_PLUS_LEVELS: BOND_TEN_PLUS_LEVELS_OPT_KEY,
+  BOND_NINE_ACTION: BOND_NINE_ACTION_OPT_KEY,
+  BOND_NINE_UNIFIED_SLOTS: BOND_NINE_SLOTS_OPT_KEY,
   BOND_MAX_STOP: '原生自动战斗羁绊满停止',
   BOND_MAX_SLOTS: '原生自动战斗羁绊检查号位',
   BOND_NINE_STOP: '原生自动战斗羁绊9停止',
@@ -550,6 +564,7 @@ export function getMysticCodeDisplayName(mysticCodeId: number | null): string {
 }
 
 export const BOND_ROTATION_LEVEL_OPTIONS = [9, 10, 11, 12, 13, 14, 15] as const;
+export const BOND_TEN_PLUS_LEVEL_OPTIONS = [10, 11, 12, 13, 14, 15] as const;
 
 export interface CustomBondRotationState {
   replaceMax: boolean;
@@ -760,6 +775,8 @@ export interface FarmingViewState {
   bondNineSlots: string[];
   bondFlame: boolean;
   bondFlameSlots: string[];
+  /** 统一羁绊达成策略（9 级独立 + 10 级及以上互斥四选一，普通周回与柱子战共用） */
+  bondPolicy: UnifiedBondPolicyState;
   strategyMode: StrategyModeName;
   skipStory: boolean;
   handleLimit: boolean;
@@ -782,6 +799,8 @@ export interface FarmingSubmissionPlan {
   effectiveFullBoxText?: string;
   effectiveReturnTargetText?: string;
   effectiveSupportText: string;
+  effectiveBondNineText: string;
+  effectiveBondTenPlusText: string;
   effectiveBondRotationText: string;
   effectiveBondRotationCandidates?: string[];
   effectiveBondRotationCandidateIds?: number[];
@@ -839,7 +858,10 @@ export function readInputOpt(
   return fallback;
 }
 
-export function readFarmingState(task: SelectedTask | undefined): FarmingViewState {
+export function readFarmingState(
+  task: SelectedTask | undefined,
+  schemeRot?: SchemeBondRotationSummary | null,
+): FarmingViewState {
   const values = task?.optionValues ?? {};
   const useScheme = readSwitchOpt(values, FARMING_OPT.USE_CHALDEA, false);
   const supportKey = useScheme
@@ -869,6 +891,7 @@ export function readFarmingState(task: SelectedTask | undefined): FarmingViewSta
   const legacyTeapotMigrated = rawTeapotName !== 'Yes' && rawTeapotName !== 'No';
   const useTeapot = rawTeapotName === 'Yes';
   const teapotMode: TeapotCaseName = useTeapot ? 'Yes' : 'No';
+  const bondPolicy = resolveUnifiedBondPolicy(values, schemeRot);
 
   return {
     useScheme,
@@ -894,12 +917,13 @@ export function readFarmingState(task: SelectedTask | undefined): FarmingViewSta
       'inherit',
     ),
     bondRotationCustom: readCustomBondRotationState(values),
-    bondMaxStop: readSwitchOpt(values, FARMING_OPT.BOND_MAX_STOP, false),
+    bondMaxStop: bondPolicy.tenPlusAction === 'stop' && !bondPolicy.hasLegacyConflict,
     bondMaxSlots: readCheckboxOpt(values, FARMING_OPT.BOND_MAX_SLOTS, allSlots),
-    bondNineStop: readSwitchOpt(values, FARMING_OPT.BOND_NINE_STOP, false),
+    bondNineStop: bondPolicy.nineAction === 'stop' && !bondPolicy.hasLegacyConflict,
     bondNineSlots: readCheckboxOpt(values, FARMING_OPT.BOND_NINE_SLOTS, allSlots),
-    bondFlame: readSwitchOpt(values, FARMING_OPT.BOND_FLAME, false),
+    bondFlame: bondPolicy.tenPlusAction === 'flame' && !bondPolicy.hasLegacyConflict,
     bondFlameSlots: readCheckboxOpt(values, FARMING_OPT.BOND_FLAME_SLOTS, []),
+    bondPolicy,
     strategyMode: readSelectOpt<StrategyModeName>(
       values,
       FARMING_OPT.STRATEGY,
@@ -1093,26 +1117,40 @@ export function validateFarmingState(
       }
     }
   }
-  if (state.bondMaxStop && state.bondMaxSlots.length === 0) {
-    return '已开启「满羁绊停止」，请至少勾选 1 个检查号位';
+  const policy = state.bondPolicy;
+  if (policy.hasLegacyConflict) {
+    return policy.legacyConflictReasons[0] ?? '羁绊设置存在互斥冲突，请在「羁绊达成处理」中明确选择策略。';
   }
-  if (state.bondNineStop && state.bondNineSlots.length === 0) {
-    return '已开启「升至 9 级停止」，请至少勾选 1 个检查号位';
+  if (policy.tenPlusAction === 'flame' && policy.tenPlusSlots.length === 0) {
+    return '已选择 10 级及以上「喂梦火」，请至少勾选 1 个授权自有号位';
   }
-  if (state.bondFlame && state.bondFlameSlots.length === 0) {
-    return '已开启「自动喂梦火」，请至少勾选 1 个喂梦火号位';
+  if (policy.tenPlusAction === 'stop' && policy.tenPlusSlots.length === 0) {
+    return '已选择 10 级及以上「停止」，请至少勾选 1 个监控号位';
   }
-  if (state.bondRotationMode === 'custom') {
-    const rot = state.bondRotationCustom;
-    if (!rot.replaceMax && rot.replaceLevels.length === 0) {
-      return '「羁绊换人（本任务设置）」尚未选择触发条件，请至少勾选「满绊」或任一指定等级（9–15 级）';
+  if (policy.tenPlusAction === 'rotate') {
+    if (policy.tenPlusSlots.length === 0) {
+      return '已选择 10 级及以上「换人」，请至少勾选 4、5、6 号位之一';
     }
-    if (rot.slots.length === 0) {
-      return '「羁绊换人（本任务设置）」尚未选择参与号位，请至少勾选 4、5、6 号位之一';
+    if (policy.rotationSource === 'custom' && policy.customCandidateIds.length === 0) {
+      return '已选择 10 级及以上「换人（本任务设置）」，请先点击「＋」添加备选换上场从者';
     }
-    if (rot.source === 'manual' && rot.servantIds.length === 0) {
-      return '「羁绊换人（本任务设置）」尚未选择候选从者，请先点击添加候选名单或改选「关闭」';
+    if (policy.rotationSource === 'inherit' && policy.effectiveCandidateIds.length === 0) {
+      return '已选择 10 级及以上「换人（沿用方案）」，但当前编队方案未配置备选名单，请先编辑方案或点击「转为本任务修改」';
     }
+  }
+  if (policy.nineAction === 'rotate') {
+    if (policy.nineSlots.length === 0) {
+      return '已开启「9 级换人」，请至少勾选 4、5、6 号位之一';
+    }
+    if (policy.rotationSource === 'custom' && policy.customCandidateIds.length === 0) {
+      return '已开启「9 级换人（本任务设置）」，请先点击「＋」添加备选换上场从者';
+    }
+    if (policy.rotationSource === 'inherit' && policy.effectiveCandidateIds.length === 0) {
+      return '已开启「9 级换人（沿用方案）」，但当前编队方案未配置备选名单，请先编辑方案或点击「转为本任务修改」';
+    }
+  }
+  if (policy.nineAction === 'stop' && policy.nineSlots.length === 0) {
+    return '已开启「9 级停止」，请至少勾选 1 个监控号位';
   }
   if (extra?.mode === 'finale' && extra.finaleState) {
     if (extra.finaleState.fullBoxSellEnabled) {
@@ -1288,10 +1326,12 @@ export function buildFarmingSubmissionPlan(params: {
 
   const sanitizedTask = preparedTask;
   const taskDef = projectInterface.task.find((t) => t.name === sanitizedTask.taskName);
-  const state = readFarmingState(sanitizedTask);
-  const matchedScheme = state.useScheme
-    ? (schemes.find((s) => s.filename === state.schemeSource.trim()) ?? null)
+  const preState = readFarmingState(sanitizedTask);
+  const matchedScheme = preState.useScheme
+    ? (schemes.find((s) => s.filename === preState.schemeSource.trim()) ?? null)
     : null;
+  const schemeRot = parseSchemeBondRotation(matchedScheme);
+  const state = readFarmingState(sanitizedTask, schemeRot);
 
   const hasDuplicateDisplayName =
     Boolean(matchedScheme) &&
@@ -1337,68 +1377,57 @@ export function buildFarmingSubmissionPlan(params: {
     return state.useScheme ? '任务覆盖：首个助战' : '首个助战';
   })();
 
-  const schemeRot = parseSchemeBondRotation(matchedScheme);
-  const effectiveRotationInfo = (() => {
-    if (state.bondRotationMode === 'off') {
-      return {
-        text: '关闭（本次不换人）',
-        candidates: [] as string[],
-        candidateIds: [] as number[],
-        conflicts: [] as string[],
-      };
+  const policy = state.bondPolicy;
+  const effectiveBondNineText = (() => {
+    if (policy.nineAction === 'off') return '不处理（不留纪念图）';
+    if (policy.nineAction === 'rotate') {
+      return `换人（不留纪念图 · ${formatBondRotationSlots(policy.nineSlots)}）`;
     }
-    if (state.bondRotationMode === 'custom') {
-      const rot = state.bondRotationCustom;
-      const ids = rot.source === 'plan' ? (schemeRot?.servantIds ?? []) : rot.servantIds;
-      const trigText = formatBondRotationTriggers(rot.replaceMax, rot.replaceLevels);
-      const slotText = formatBondRotationSlots(rot.slots);
-      const names = ids.map((id, idx) => `#${idx + 1} ${getServantDisplayName(id)}`);
-      const conflicts = buildBondRotationConflicts(state, {
-        active: ids.length > 0,
-        replaceMax: rot.replaceMax,
-        replaceLevels: rot.replaceLevels,
-        slots: rot.slots,
-      });
-      return {
-        text: `本任务设置：${trigText} · ${slotText} · ${ids.length} 名候选`,
-        candidates: names,
-        candidateIds: ids,
-        conflicts,
-      };
-    }
-    if (schemeRot?.enabled) {
-      const trigText = formatBondRotationTriggers(schemeRot.replaceMax, schemeRot.replaceLevels);
-      const slotText = formatBondRotationSlots(schemeRot.slots);
-      const names = schemeRot.servantIds.map((id, idx) => `#${idx + 1} ${getServantDisplayName(id)}`);
-      const conflicts = buildBondRotationConflicts(state, {
-        active: true,
-        replaceMax: schemeRot.replaceMax,
-        replaceLevels: schemeRot.replaceLevels,
-        slots: schemeRot.slots,
-      });
-      return {
-        text: `沿用方案：${trigText} · ${slotText} · ${schemeRot.servantIds.length} 名候选`,
-        candidates: names,
-        candidateIds: schemeRot.servantIds,
-        conflicts,
-      };
-    }
-    if (matchedScheme) {
-      return {
-        text: '沿用方案：方案未启用换人',
-        candidates: [] as string[],
-        candidateIds: [] as number[],
-        conflicts: [] as string[],
-      };
-    }
-    return {
-      text: '沿用方案配置',
-      candidates: [] as string[],
-      candidateIds: [] as number[],
-      conflicts: [] as string[],
-    };
+    return `停止（${formatBondRotationSlots(policy.nineSlots)}）`;
   })();
-  const effectiveBondRotationText = effectiveRotationInfo.text;
+
+  const effectiveBondTenPlusText = (() => {
+    const lvText =
+      policy.tenPlusLevels.length > 0
+        ? policy.tenPlusLevels.map((lv) => `指定 ${lv} 级`).join(' / ')
+        : policy.tenPlusAction === 'flame'
+          ? '10–14 级新满绊'
+          : '10–15 级全触发';
+    if (policy.tenPlusAction === 'none') {
+      return '仅留图并继续（10–15 级均自动保存截图）';
+    }
+    if (policy.tenPlusAction === 'flame') {
+      return `留图 + 喂 1 个普通梦火（${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}，不自动改换人）`;
+    }
+    if (policy.tenPlusAction === 'rotate') {
+      const srcLabel = policy.rotationSource === 'inherit' ? '沿用方案' : '本任务设置';
+      return `留图 + 换人（${srcLabel} · ${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}）`;
+    }
+    return `留图后立刻停在达成画面（${formatBondRotationSlots(policy.tenPlusSlots)} · ${lvText}）`;
+  })();
+
+  const needsCandidates = policy.tenPlusAction === 'rotate' || policy.nineAction === 'rotate';
+  const activeCandidateIds = needsCandidates ? policy.effectiveCandidateIds : [];
+  const activeCandidateNames = activeCandidateIds.map(
+    (id, idx) => `#${idx + 1} ${getServantDisplayName(id)}`,
+  );
+  const effectiveBondConflicts: string[] = [...policy.legacyConflictReasons];
+  const parsedBattleCount = Number.parseInt(state.battleCount.trim(), 10);
+  if (
+    Number.isFinite(parsedBattleCount) &&
+    parsedBattleCount === 1 &&
+    (policy.tenPlusAction === 'flame' ||
+      policy.tenPlusAction === 'rotate' ||
+      policy.nineAction === 'rotate')
+  ) {
+    effectiveBondConflicts.push(
+      '当前仅刷 1 场：10–15 级照常留图与计数，但无下一场不会换人或消耗梦火。',
+    );
+  }
+  const effectiveBondRotationText =
+    policy.nineAction === 'off'
+      ? `10+：${effectiveBondTenPlusText}`
+      : `9 级：${effectiveBondNineText}；10+：${effectiveBondTenPlusText}`;
 
   const effectiveStrategyText = (() => {
     if (state.strategyMode === 'default') return '任务覆盖：内置默认补牌';
@@ -1451,10 +1480,12 @@ export function buildFarmingSubmissionPlan(params: {
     effectiveFullBoxText,
     effectiveReturnTargetText,
     effectiveSupportText,
+    effectiveBondNineText,
+    effectiveBondTenPlusText,
     effectiveBondRotationText,
-    effectiveBondRotationCandidates: effectiveRotationInfo.candidates,
-    effectiveBondRotationCandidateIds: effectiveRotationInfo.candidateIds,
-    effectiveBondRotationConflicts: effectiveRotationInfo.conflicts,
+    effectiveBondRotationCandidates: activeCandidateNames,
+    effectiveBondRotationCandidateIds: activeCandidateIds,
+    effectiveBondRotationConflicts: effectiveBondConflicts,
     effectiveStrategyText,
     effectiveAppleText,
     effectiveTeapotText,
@@ -1490,6 +1521,18 @@ export async function stopBattleEditor(): Promise<boolean> {
   }
   const res = await apiPost<{ stopped: boolean }>('/battle-editor/stop', {});
   return Boolean(res?.stopped);
+}
+
+/** 打开羁绊达成截图实际保存目录（debug/screencap/），首次缺失自动创建 */
+export async function openScreencapDir(): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>('open_screencap_dir');
+  }
+  const res = await apiPost<{ path?: string; error?: string }>('/system/open-screencap-dir', {});
+  if (res?.error) {
+    throw new Error(res.error);
+  }
+  return res?.path ?? 'debug/screencap';
 }
 
 const tauriAssetSuccessCache = new Map<string, string>();

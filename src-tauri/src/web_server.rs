@@ -295,6 +295,10 @@ pub async fn start_web_server(
             "/system/restart-as-admin",
             axum::routing::post(handle_restart_as_admin),
         )
+        .route(
+            "/system/open-screencap-dir",
+            axum::routing::post(handle_open_screencap_dir),
+        )
         // scan_select 重新扫描
         .route(
             "/interface/scan-select/rescan",
@@ -1803,6 +1807,17 @@ async fn handle_ensure_battle_editor(
 
 async fn handle_battle_editor_status() -> impl IntoResponse {
     Json(crate::commands::battle_editor::get_battle_editor_status_impl().await)
+}
+
+async fn handle_open_screencap_dir() -> impl IntoResponse {
+    match crate::commands::system::open_screencap_dir().await {
+        Ok(path) => Json(serde_json::json!({ "path": path })).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
 }
 
 async fn handle_stop_battle_editor() -> impl IntoResponse {

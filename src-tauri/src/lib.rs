@@ -362,6 +362,7 @@ pub fn run() {
             commands::system::restart_as_admin,
             commands::system::maa_set_save_draw,
             commands::system::open_file,
+            commands::system::open_screencap_dir,
             commands::system::run_and_wait,
             commands::system::set_pre_action_stop,
             commands::system::run_action,
